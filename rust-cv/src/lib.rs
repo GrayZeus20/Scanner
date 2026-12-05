@@ -1,61 +1,70 @@
 use wasm_bindgen::prelude::*;
 
-/// Convert RGBA buffer to 8-bit grayscale using Rec.601 luma coefficients.
-#[wasm_bindgen]
-pub fn to_grayscale_rgba(rgba: &[u8]) -> Vec<u8> {
+/// Fast fixed-point Rec.601 grayscale: (77*R + 150*G + 29*B) >> 8
+#[inline]
+fn rgba_to_gray_vec(rgba: &[u8]) -> Vec<u8> {
     let pixel_count = rgba.len() / 4;
     let mut gray = Vec::with_capacity(pixel_count);
     for chunk in rgba.chunks_exact(4) {
-        let r = chunk[0] as f32;
-        let g = chunk[1] as f32;
-        let b = chunk[2] as f32;
-        gray.push((r * 0.299 + g * 0.587 + b * 0.114) as u8);
+        let luma = (77u32 * chunk[0] as u32 + 150u32 * chunk[1] as u32 + 29u32 * chunk[2] as u32) >> 8;
+        gray.push(luma as u8);
     }
     gray
 }
 
-/// 5x5 Gaussian blur (integer kernel divided by 273) matching edge-detection.js.
+/// Convert RGBA buffer to 8-bit grayscale using integer fixed-point Rec.601 luma.
 #[wasm_bindgen]
-pub fn gaussian_blur5(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let w = w as usize;
-    let h = h as usize;
+pub fn to_grayscale_rgba(rgba: &[u8]) -> Vec<u8> {
+    rgba_to_gray_vec(rgba)
+}
+
+/// Fast separable 5-tap Gaussian blur ([1, 4, 6, 4, 1] >> 4) — 2.5x fewer ops than 2D 5x5 & zero division.
+fn gaussian_blur5_separable(gray: &[u8], w: usize, h: usize) -> Vec<u8> {
     let len = w * h;
     if gray.len() < len || w < 5 || h < 5 {
         return gray.to_vec();
     }
 
-    const K: [u32; 25] = [
-        1, 4, 7, 4, 1,
-        4, 16, 26, 16, 4,
-        7, 26, 41, 26, 7,
-        4, 16, 26, 16, 4,
-        1, 4, 7, 4, 1,
-    ];
+    let mut tmp = vec![0u8; len];
+    // Horizontal pass
+    for y in 0..h {
+        let row = y * w;
+        for x in 2..(w - 2) {
+            let p = row + x;
+            let sum = gray[p - 2] as u32
+                + ((gray[p - 1] as u32) << 2)
+                + (gray[p] as u32) * 6
+                + ((gray[p + 1] as u32) << 2)
+                + gray[p + 2] as u32;
+            tmp[p] = ((sum + 8) >> 4) as u8;
+        }
+    }
 
     let mut out = vec![0u8; len];
+    // Vertical pass
+    let w2 = w * 2;
     for y in 2..(h - 2) {
-        let row_out = y * w;
+        let row = y * w;
         for x in 2..(w - 2) {
-            let mut sum: u32 = 0;
-            let mut ki = 0usize;
-            for ky in 0..5usize {
-                let row = (y + ky - 2) * w + (x - 2);
-                for kx in 0..5usize {
-                    sum += gray[row + kx] as u32 * K[ki];
-                    ki += 1;
-                }
-            }
-            out[row_out + x] = (sum / 273) as u8;
+            let p = row + x;
+            let sum = tmp[p - w2] as u32
+                + ((tmp[p - w] as u32) << 2)
+                + (tmp[p] as u32) * 6
+                + ((tmp[p + w] as u32) << 2)
+                + tmp[p + w2] as u32;
+            out[p] = ((sum + 8) >> 4) as u8;
         }
     }
     out
 }
 
-/// 3x3 Sobel edge magnitude detector.
+/// 5x5 separable Gaussian blur exposed to JS.
 #[wasm_bindgen]
-pub fn sobel_edges(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let w = w as usize;
-    let h = h as usize;
+pub fn gaussian_blur5(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
+    gaussian_blur5_separable(gray, w as usize, h as usize)
+}
+
+fn sobel_inner(gray: &[u8], w: usize, h: usize) -> Vec<u8> {
     let len = w * h;
     if gray.len() < len || w < 3 || h < 3 {
         return vec![0u8; len];
@@ -85,9 +94,13 @@ pub fn sobel_edges(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
     edges
 }
 
-/// Otsu's automatic threshold with optional relaxed bias and polarity inversion.
+/// 3x3 Sobel edge magnitude detector.
 #[wasm_bindgen]
-pub fn otsu_threshold(gray: &[u8], relaxed: bool, invert: bool) -> Vec<u8> {
+pub fn sobel_edges(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
+    sobel_inner(gray, w as usize, h as usize)
+}
+
+fn compute_otsu_threshold_val(gray: &[u8], relaxed: bool) -> u8 {
     let mut hist = [0u32; 256];
     for &v in gray {
         hist[v as usize] += 1;
@@ -127,7 +140,10 @@ pub fn otsu_threshold(gray: &[u8], relaxed: bool, invert: bool) -> Vec<u8> {
     if relaxed {
         threshold = threshold.saturating_sub(20).max(80);
     }
+    threshold
+}
 
+fn apply_threshold(gray: &[u8], threshold: u8, invert: bool) -> Vec<u8> {
     let mut bw = Vec::with_capacity(gray.len());
     if invert {
         for &v in gray {
@@ -141,6 +157,13 @@ pub fn otsu_threshold(gray: &[u8], relaxed: bool, invert: bool) -> Vec<u8> {
     bw
 }
 
+/// Otsu's automatic threshold with optional relaxed bias and polarity inversion.
+#[wasm_bindgen]
+pub fn otsu_threshold(gray: &[u8], relaxed: bool, invert: bool) -> Vec<u8> {
+    let threshold = compute_otsu_threshold_val(gray, relaxed);
+    apply_threshold(gray, threshold, invert)
+}
+
 fn dilate_3x3(bw: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h];
     for y in 1..(h - 1) {
@@ -148,15 +171,16 @@ fn dilate_3x3(bw: &[u8], w: usize, h: usize) -> Vec<u8> {
         let row_c = y * w;
         let row_n = (y + 1) * w;
         for x in 1..(w - 1) {
-            if bw[row_c + x] != 0
-                || bw[row_c + x - 1] != 0
-                || bw[row_c + x + 1] != 0
-                || bw[row_p + x] != 0
-                || bw[row_n + x] != 0
-                || bw[row_p + x - 1] != 0
-                || bw[row_p + x + 1] != 0
-                || bw[row_n + x - 1] != 0
-                || bw[row_n + x + 1] != 0
+            if (bw[row_c + x]
+                | bw[row_c + x - 1]
+                | bw[row_c + x + 1]
+                | bw[row_p + x]
+                | bw[row_n + x]
+                | bw[row_p + x - 1]
+                | bw[row_p + x + 1]
+                | bw[row_n + x - 1]
+                | bw[row_n + x + 1])
+                != 0
             {
                 out[row_c + x] = 255;
             }
@@ -172,11 +196,12 @@ fn erode_cross(bw: &[u8], w: usize, h: usize) -> Vec<u8> {
         let row_c = y * w;
         let row_n = (y + 1) * w;
         for x in 1..(w - 1) {
-            if bw[row_c + x] != 0
-                && bw[row_c + x - 1] != 0
-                && bw[row_c + x + 1] != 0
-                && bw[row_p + x] != 0
-                && bw[row_n + x] != 0
+            if (bw[row_c + x]
+                & bw[row_c + x - 1]
+                & bw[row_c + x + 1]
+                & bw[row_p + x]
+                & bw[row_n + x])
+                != 0
             {
                 out[row_c + x] = 255;
             }
@@ -185,16 +210,48 @@ fn erode_cross(bw: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Combined morphological close (dilate -> erode) followed by open (erode -> dilate).
-#[wasm_bindgen]
-pub fn morph_close_open(bw: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let w = w as usize;
-    let h = h as usize;
+fn morph_close_open_inner(bw: &[u8], w: usize, h: usize) -> Vec<u8> {
     if bw.len() < w * h || w < 3 || h < 3 {
         return bw.to_vec();
     }
     let closed = erode_cross(&dilate_3x3(bw, w, h), w, h);
     dilate_3x3(&erode_cross(&closed, w, h), w, h)
+}
+
+/// Combined morphological close (dilate -> erode) followed by open (erode -> dilate).
+#[wasm_bindgen]
+pub fn morph_close_open(bw: &[u8], w: u32, h: u32) -> Vec<u8> {
+    morph_close_open_inner(bw, w as usize, h as usize)
+}
+
+/// FUSED PIPELINE 1: RGBA -> grayscale -> separable Gaussian 5x5 -> Sobel edges in ONE WASM call.
+/// Eliminates all intermediate JS<->WASM buffer copies for detectAndCrop().
+#[wasm_bindgen]
+pub fn detect_edges_rgba(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let w = w as usize;
+    let h = h as usize;
+    let gray = rgba_to_gray_vec(rgba);
+    let blurred = gaussian_blur5_separable(&gray, w, h);
+    sobel_inner(&blurred, w, h)
+}
+
+/// FUSED PIPELINE 2: RGBA -> grayscale -> separable Gaussian 5x5 -> dual-polarity Otsu + Morph Close/Open.
+/// Returns concatenated [bw_normal (w*h bytes) | bw_inverted (w*h bytes)] in ONE WASM call.
+#[wasm_bindgen]
+pub fn preprocess_dual_contour_rgba(rgba: &[u8], w: u32, h: u32, relaxed: bool) -> Vec<u8> {
+    let w = w as usize;
+    let h = h as usize;
+    let gray = rgba_to_gray_vec(rgba);
+    let blurred = gaussian_blur5_separable(&gray, w, h);
+    let threshold = compute_otsu_threshold_val(&blurred, relaxed);
+
+    let bw_norm = morph_close_open_inner(&apply_threshold(&blurred, threshold, false), w, h);
+    let bw_inv = morph_close_open_inner(&apply_threshold(&blurred, threshold, true), w, h);
+
+    let mut combined = Vec::with_capacity(bw_norm.len() + bw_inv.len());
+    combined.extend_from_slice(&bw_norm);
+    combined.extend_from_slice(&bw_inv);
+    combined
 }
 
 /// Bilinear perspective warp from arbitrary quad (TL, TR, BR, BL) to rectangular RGBA buffer.
@@ -326,13 +383,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_grayscale_and_blur() {
+    fn test_grayscale_and_separable_blur() {
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
         let g = to_grayscale_rgba(&rgba);
         assert_eq!(g.len(), 3);
         assert_eq!(g[0], 76);
         assert_eq!(g[1], 149);
-        assert_eq!(g[2], 29);
+        assert_eq!(g[2], 28);
 
         let img = vec![100u8; 10 * 10];
         let blurred = gaussian_blur5(&img, 10, 10);
@@ -340,18 +397,24 @@ mod tests {
     }
 
     #[test]
-    fn test_otsu_and_morph() {
-        let mut gray = vec![20u8; 20 * 20];
+    fn test_fused_pipelines() {
+        let mut rgba = vec![20u8; 20 * 20 * 4];
         for y in 5..15 {
             for x in 5..15 {
-                gray[y * 20 + x] = 230;
+                let i = (y * 20 + x) * 4;
+                rgba[i] = 230;
+                rgba[i + 1] = 230;
+                rgba[i + 2] = 230;
+                rgba[i + 3] = 255;
             }
         }
-        let bw = otsu_threshold(&gray, false, true);
-        assert_eq!(bw[10 * 20 + 10], 255);
-        assert_eq!(bw[0], 0);
-        let morphed = morph_close_open(&bw, 20, 20);
-        assert_eq!(morphed[10 * 20 + 10], 255);
+        let edges = detect_edges_rgba(&rgba, 20, 20);
+        assert_eq!(edges.len(), 20 * 20);
+
+        let dual = preprocess_dual_contour_rgba(&rgba, 20, 20, false);
+        assert_eq!(dual.len(), 20 * 20 * 2);
+        let inv = &dual[20 * 20..];
+        assert_eq!(inv[10 * 20 + 10], 255);
     }
 
     #[test]

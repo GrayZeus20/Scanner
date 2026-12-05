@@ -29,9 +29,14 @@ const edgeDetection = {
     try {
       const data = wCtx.getImageData(0, 0, work.width, work.height).data;
       const w = work.width, h = work.height;
-      const gray = this.toGrayscale(data);
-      const blurred = this.gaussianBlur5(gray, w, h);
-      const edges = this.sobel(blurred, w, h);
+      let edges;
+      if (window.wasmCV && window.wasmCV.ready && typeof window.wasmCV.api.detect_edges_rgba === 'function') {
+        edges = window.wasmCV.api.detect_edges_rgba(data, w, h);
+      } else {
+        const gray = this.toGrayscale(data);
+        const blurred = this.gaussianBlur5(gray, w, h);
+        edges = this.sobel(blurred, w, h);
+      }
       const threshold = this.adaptiveThreshold(edges, w, h);
       let rect = this.findLargestRect(edges, w, h, threshold);
       if (!rect && threshold > 15) rect = this.findLargestRect(edges, w, h, Math.max(10, threshold * 0.5));
@@ -64,12 +69,20 @@ const edgeDetection = {
     work.width = w; work.height = h;
     work.getContext('2d').drawImage(canvas, 0, 0, w, h);
     const data = work.getContext('2d').getImageData(0, 0, w, h).data;
-    const gray = this.toGrayscale(data);
-    const blurred = this.gaussianBlur5(gray, w, h);
 
-    // Try both orientations — pick the one with higher confidence
-    const resultA = this._detectFromThreshold(blurred, w, h, opts, false);
-    const resultB = this._detectFromThreshold(blurred, w, h, opts, true);
+    let resultA, resultB;
+    if (window.wasmCV && window.wasmCV.ready && typeof window.wasmCV.api.preprocess_dual_contour_rgba === 'function') {
+      // Single zero-intermediate-copy WASM pass: grayscale -> separable blur -> dual Otsu -> morph close+open
+      const dual = window.wasmCV.api.preprocess_dual_contour_rgba(data, w, h, Boolean(opts.relaxed));
+      const planeSize = w * h;
+      resultA = this._scoreProcessedMask(dual.subarray(0, planeSize), w, h);
+      resultB = this._scoreProcessedMask(dual.subarray(planeSize, planeSize * 2), w, h);
+    } else {
+      const gray = this.toGrayscale(data);
+      const blurred = this.gaussianBlur5(gray, w, h);
+      resultA = this._detectFromThreshold(blurred, w, h, opts, false);
+      resultB = this._detectFromThreshold(blurred, w, h, opts, true);
+    }
 
     let best = null;
     if (resultA && resultB) {
@@ -104,6 +117,10 @@ const edgeDetection = {
       processed = this.open(processed, w, h);
     }
 
+    return this._scoreProcessedMask(processed, w, h);
+  },
+
+  _scoreProcessedMask(processed, w, h) {
     const contours = this.findContours(processed, w, h);
     if (contours.length === 0) return null;
 

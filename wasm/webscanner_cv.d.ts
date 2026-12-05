@@ -2,7 +2,13 @@
 /* eslint-disable */
 
 /**
- * 5x5 Gaussian blur (integer kernel divided by 273) matching edge-detection.js.
+ * FUSED PIPELINE 1: RGBA -> grayscale -> separable Gaussian 5x5 -> Sobel edges in ONE WASM call.
+ * Eliminates all intermediate JS<->WASM buffer copies for detectAndCrop().
+ */
+export function detect_edges_rgba(rgba: Uint8Array | number[], w: number, h: number): Uint8Array;
+
+/**
+ * 5x5 separable Gaussian blur exposed to JS.
  */
 export function gaussian_blur5(gray: Uint8Array | number[], w: number, h: number): Uint8Array;
 
@@ -17,6 +23,12 @@ export function morph_close_open(bw: Uint8Array | number[], w: number, h: number
 export function otsu_threshold(gray: Uint8Array | number[], relaxed: boolean, invert: boolean): Uint8Array;
 
 /**
+ * FUSED PIPELINE 2: RGBA -> grayscale -> separable Gaussian 5x5 -> dual-polarity Otsu + Morph Close/Open.
+ * Returns concatenated [bw_normal (w*h bytes) | bw_inverted (w*h bytes)] in ONE WASM call.
+ */
+export function preprocess_dual_contour_rgba(rgba: Uint8Array | number[], w: number, h: number, relaxed: boolean): Uint8Array;
+
+/**
  * 3x3 unsharp/sharpen filter on RGBA image (replaces filter-worker.js nested loop).
  */
 export function sharpen_rgba(rgba: Uint8Array | number[], w: number, h: number, amount: number): Uint8Array;
@@ -27,7 +39,7 @@ export function sharpen_rgba(rgba: Uint8Array | number[], w: number, h: number, 
 export function sobel_edges(gray: Uint8Array | number[], w: number, h: number): Uint8Array;
 
 /**
- * Convert RGBA buffer to 8-bit grayscale using Rec.601 luma coefficients.
+ * Convert RGBA buffer to 8-bit grayscale using integer fixed-point Rec.601 luma.
  */
 export function to_grayscale_rgba(rgba: Uint8Array | number[]): Uint8Array;
 
@@ -40,9 +52,11 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly detect_edges_rgba: (a: number, b: number, c: number, d: number) => [number, number];
     readonly gaussian_blur5: (a: number, b: number, c: number, d: number) => [number, number];
     readonly morph_close_open: (a: number, b: number, c: number, d: number) => [number, number];
     readonly otsu_threshold: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly preprocess_dual_contour_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly sharpen_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly sobel_edges: (a: number, b: number, c: number, d: number) => [number, number];
     readonly to_grayscale_rgba: (a: number, b: number) => [number, number];

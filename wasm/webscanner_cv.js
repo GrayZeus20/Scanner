@@ -1,7 +1,26 @@
 /* @ts-self-types="./webscanner_cv.d.ts" */
 
 /**
- * 5x5 Gaussian blur (integer kernel divided by 273) matching edge-detection.js.
+ * FUSED PIPELINE 1: RGBA -> grayscale -> separable Gaussian 5x5 -> Sobel edges in ONE WASM call.
+ * Eliminates all intermediate JS<->WASM buffer copies for detectAndCrop().
+ * @param {Uint8Array | number[]} rgba
+ * @param {number} w
+ * @param {number} h
+ * @returns {Uint8Array}
+ */
+export function detect_edges_rgba(rgba, w, h) {
+    const val2 = +w;
+    const val3 = +h;
+    const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.detect_edges_rgba(ptr0, len0, val2, val3);
+    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v4;
+}
+
+/**
+ * 5x5 separable Gaussian blur exposed to JS.
  * @param {Uint8Array | number[]} gray
  * @param {number} w
  * @param {number} h
@@ -55,6 +74,27 @@ export function otsu_threshold(gray, relaxed, invert) {
 }
 
 /**
+ * FUSED PIPELINE 2: RGBA -> grayscale -> separable Gaussian 5x5 -> dual-polarity Otsu + Morph Close/Open.
+ * Returns concatenated [bw_normal (w*h bytes) | bw_inverted (w*h bytes)] in ONE WASM call.
+ * @param {Uint8Array | number[]} rgba
+ * @param {number} w
+ * @param {number} h
+ * @param {boolean} relaxed
+ * @returns {Uint8Array}
+ */
+export function preprocess_dual_contour_rgba(rgba, w, h, relaxed) {
+    const val2 = +w;
+    const val3 = +h;
+    const val4 = +relaxed;
+    const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.preprocess_dual_contour_rgba(ptr0, len0, val2, val3, val4);
+    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v5;
+}
+
+/**
  * 3x3 unsharp/sharpen filter on RGBA image (replaces filter-worker.js nested loop).
  * @param {Uint8Array | number[]} rgba
  * @param {number} w
@@ -93,7 +133,7 @@ export function sobel_edges(gray, w, h) {
 }
 
 /**
- * Convert RGBA buffer to 8-bit grayscale using Rec.601 luma coefficients.
+ * Convert RGBA buffer to 8-bit grayscale using integer fixed-point Rec.601 luma.
  * @param {Uint8Array | number[]} rgba
  * @returns {Uint8Array}
  */

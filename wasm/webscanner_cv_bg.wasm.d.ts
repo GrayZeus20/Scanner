@@ -1,9 +1,11 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const detect_edges_rgba: (a: number, b: number, c: number, d: number) => [number, number];
 export const gaussian_blur5: (a: number, b: number, c: number, d: number) => [number, number];
 export const morph_close_open: (a: number, b: number, c: number, d: number) => [number, number];
 export const otsu_threshold: (a: number, b: number, c: number, d: number) => [number, number];
+export const preprocess_dual_contour_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const sharpen_rgba: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const sobel_edges: (a: number, b: number, c: number, d: number) => [number, number];
 export const to_grayscale_rgba: (a: number, b: number) => [number, number];
