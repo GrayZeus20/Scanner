@@ -40,3 +40,7 @@ Thumbs.db
 
 # Scratch workspace
 .scratch/
+
+# Rust build artifacts
+rust-cv/target/
+

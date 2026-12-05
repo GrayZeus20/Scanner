@@ -1,0 +1,16 @@
+{
+  "name": "webscanner-cv",
+  "type": "module",
+  "description": "High-performance Rust + WebAssembly computer vision kernels for WebScanner",
+  "version": "0.1.0",
+  "files": [
+    "webscanner_cv_bg.wasm",
+    "webscanner_cv.js",
+    "webscanner_cv.d.ts"
+  ],
+  "main": "webscanner_cv.js",
+  "types": "webscanner_cv.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

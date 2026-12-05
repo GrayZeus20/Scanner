@@ -96,8 +96,13 @@ const edgeDetection = {
     const bw = this.otsuThreshold(blurred, w, h, opts.relaxed, invert);
 
     // Morphological cleanup: close gaps, then remove noise
-    let processed = this.close(bw, w, h);
-    processed = this.open(processed, w, h);
+    let processed;
+    if (window.wasmCV && window.wasmCV.ready) {
+      processed = window.wasmCV.api.morph_close_open(bw, w, h);
+    } else {
+      processed = this.close(bw, w, h);
+      processed = this.open(processed, w, h);
+    }
 
     const contours = this.findContours(processed, w, h);
     if (contours.length === 0) return null;
@@ -192,6 +197,9 @@ const edgeDetection = {
   // ==================== Image Processing ====================
 
   toGrayscale(data) {
+    if (window.wasmCV && window.wasmCV.ready) {
+      return window.wasmCV.api.to_grayscale_rgba(data);
+    }
     const gray = new Uint8Array(data.length / 4);
     for (let i = 0; i < data.length; i += 4) {
       gray[i / 4] = (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) | 0;
@@ -200,6 +208,9 @@ const edgeDetection = {
   },
 
   gaussianBlur5(gray, w, h) {
+    if (window.wasmCV && window.wasmCV.ready) {
+      return window.wasmCV.api.gaussian_blur5(gray, w, h);
+    }
     const K = [1,4,7,4,1, 4,16,26,16,4, 7,26,41,26,7, 4,16,26,16,4, 1,4,7,4,1];
     const out = new Uint8Array(gray.length);
     for (let y = 2; y < h - 2; y++) {
@@ -215,6 +226,9 @@ const edgeDetection = {
   },
 
   sobel(gray, w, h) {
+    if (window.wasmCV && window.wasmCV.ready) {
+      return window.wasmCV.api.sobel_edges(gray, w, h);
+    }
     const edges = new Uint8Array(gray.length);
     const gx = [-1,0,1,-2,0,2,-1,0,1];
     const gy = [-1,-2,-1,0,0,0,1,2,1];
@@ -251,6 +265,9 @@ const edgeDetection = {
    * @param {boolean} invert - if true, foreground=dark (document darker than bg)
    */
   otsuThreshold(gray, w, h, relaxed, invert = false) {
+    if (window.wasmCV && window.wasmCV.ready) {
+      return window.wasmCV.api.otsu_threshold(gray, Boolean(relaxed), Boolean(invert));
+    }
     const hist = new Uint32Array(256);
     for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
 
@@ -497,6 +514,17 @@ const edgeDetection = {
     const dst = dstData.data;
 
     const tl = corners[0], tr = corners[1], br = corners[2], bl = corners[3];
+
+    if (window.wasmCV && window.wasmCV.ready) {
+      const warped = window.wasmCV.api.warp_perspective_rgba(
+        src, srcW, srcH,
+        tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y,
+        outW, outH
+      );
+      dst.set(warped);
+      outCtx.putImageData(dstData, 0, 0);
+      return out;
+    }
 
     const sample = (sx, sy) => {
       const x0 = Math.floor(sx), y0 = Math.floor(sy);
