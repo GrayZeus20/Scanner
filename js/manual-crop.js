@@ -669,31 +669,12 @@ const manualCrop = {
       y: Math.max(0, Math.min(srcCanvas.height, p.y))
     }));
 
-    const ordered = (typeof edgeDetection !== 'undefined' && edgeDetection.orderCorners)
-      ? edgeDetection.orderCorners(clampedPts)
-      : clampedPts;
-
-    const topW = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-    const botW = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-    const leftH = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-    const rightH = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-
-    let targetW = Math.max(10, Math.round(Math.max(topW, botW)));
-    let targetH = Math.max(10, Math.round(Math.max(leftH, rightH)));
-
-    if (this.lockedRatio) {
-      if (targetW / targetH > this.lockedRatio) {
-        targetW = Math.round(targetH * this.lockedRatio);
-      } else {
-        targetH = Math.round(targetW / this.lockedRatio);
-      }
-    }
-
-    if (targetW < 10 || targetH < 10) return null;
-
     let outCanvas = null;
-    if (typeof edgeDetection !== 'undefined' && edgeDetection.warpPerspective) {
-      outCanvas = edgeDetection.warpPerspective(srcCanvas, ordered, targetW, targetH);
+    if (typeof edgeDetection !== 'undefined' && typeof edgeDetection.warpQuad === 'function') {
+      outCanvas = edgeDetection.warpQuad(srcCanvas, clampedPts, {
+        minSize: 10,
+        lockedRatio: this.lockedRatio || null
+      });
     }
 
     if (!outCanvas) {
@@ -703,6 +684,7 @@ const manualCrop = {
       const minY = Math.round(Math.min(...ys));
       const w = Math.round(Math.max(...xs) - minX);
       const h = Math.round(Math.max(...ys) - minY);
+      if (w < 10 || h < 10) return null;
       outCanvas = document.createElement('canvas');
       outCanvas.width = Math.max(1, w);
       outCanvas.height = Math.max(1, h);

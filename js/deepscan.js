@@ -88,25 +88,18 @@ const deepscan = {
     });
   },
 
-  /** Public detection: ML detector → edge fallback → classifier (never throws) */
+  /** Public detection: unified DocumentGeometry (with relaxed fallback) + classifier (never throws) */
   async detect(canvas) {
     let result = null;
     try {
-      result = window.MLDetector?.detect ? await window.MLDetector.detect(canvas) : null;
-    } catch (err) {
-      console.warn('MLDetector failed, using edge fallback:', err);
-      result = null;
-    }
-
-    if (!result || (result.confidence ?? 0) < 0.3) {
-      try {
-        if (typeof edgeDetection !== 'undefined') {
-          result = edgeDetection.detectContour(canvas, { relaxed: true });
-        }
-      } catch (err) {
-        console.warn('Edge fallback failed:', err);
-        result = result || null;
+      if (typeof edgeDetection !== 'undefined' && typeof edgeDetection.detectDocument === 'function') {
+        result = edgeDetection.detectDocument(canvas, { minConfidence: 0.3 });
+      } else if (window.MLDetector?.detect) {
+        result = await window.MLDetector.detect(canvas);
       }
+    } catch (err) {
+      console.warn('Document detection failed:', err);
+      result = null;
     }
 
     let category = 'Dokumen';
@@ -116,14 +109,7 @@ const deepscan = {
       console.warn('classifyCategory failed:', err);
     }
 
-    let quality = null;
-    try {
-      if (window.MLDetector?.analyzeQuality) {
-        quality = window.MLDetector.analyzeQuality(canvas);
-      }
-    } catch (_) {}
-
-    return { ...(result || {}), confidence: result?.confidence || 0, category, quality };
+    return { ...(result || {}), confidence: result?.confidence || 0, category, quality: null };
   },
 
   classifyCategory(canvas) {
@@ -332,17 +318,8 @@ const deepscan = {
       const canvas = det.canvas;
       try {
         if (autoCrop && det.corners && det.confidence >= 0.3) {
-          const ordered = (typeof edgeDetection !== 'undefined' && edgeDetection.orderCorners)
-            ? edgeDetection.orderCorners(det.corners)
-            : det.corners;
-          const topW = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-          const botW = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-          const leftH = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-          const rightH = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-          const targetW = Math.max(30, Math.round(Math.max(topW, botW)));
-          const targetH = Math.max(30, Math.round(Math.max(leftH, rightH)));
-          const warped = (typeof edgeDetection !== 'undefined' && edgeDetection.warpPerspective)
-            ? edgeDetection.warpPerspective(canvas, ordered, targetW, targetH)
+          const warped = (typeof edgeDetection !== 'undefined' && typeof edgeDetection.warpQuad === 'function')
+            ? edgeDetection.warpQuad(canvas, det.corners, { minSize: 30 })
             : null;
           if (warped) {
             try {

@@ -577,6 +577,51 @@ const edgeDetection = {
     return out;
   },
 
+  // ==================== Unified Document Geometry Seam ====================
+
+  /**
+   * Detect document contour with automatic relaxed fallback in one place.
+   * Eliminates duplicated standard -> relaxed retry chains across callers.
+   */
+  detectDocument(canvas, opts = {}) {
+    const minConfidence = opts.minConfidence ?? 0.3;
+    let res = this.detectContour(canvas, { relaxed: false });
+    if (!res || (res.confidence ?? 0) < minConfidence) {
+      const relaxed = this.detectContour(canvas, { relaxed: true });
+      if (relaxed && (!res || (relaxed.confidence ?? 0) >= (res.confidence ?? 0))) {
+        res = relaxed;
+      }
+    }
+    return res;
+  },
+
+  /**
+   * Order 4 corners, compute target quad dimensions (optionally locked to aspect ratio),
+   * and warp perspective into a fresh canvas. Single source of truth for all crop callers.
+   */
+  warpQuad(canvas, corners, opts = {}) {
+    if (!canvas || !Array.isArray(corners) || corners.length !== 4) return null;
+    const minSize = opts.minSize ?? 20;
+    const ordered = this.orderCorners(corners);
+    const tl = ordered[0], tr = ordered[1], br = ordered[2], bl = ordered[3];
+    const topW = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+    const botW = Math.hypot(br.x - bl.x, br.y - bl.y);
+    const leftH = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+    const rightH = Math.hypot(br.x - tr.x, br.y - tr.y);
+
+    let targetW = Math.round(Math.max(topW, botW));
+    let targetH = Math.round(Math.max(leftH, rightH));
+    if (opts.lockedRatio && targetW > 0 && targetH > 0) {
+      if (targetW / targetH > opts.lockedRatio) {
+        targetW = Math.round(targetH * opts.lockedRatio);
+      } else {
+        targetH = Math.round(targetW / opts.lockedRatio);
+      }
+    }
+    if (targetW < minSize || targetH < minSize) return null;
+    return this.warpPerspective(canvas, ordered, targetW, targetH);
+  },
+
   // ==================== Legacy helpers ====================
 
   findLargestRect(edges, w, h, threshold) {

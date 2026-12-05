@@ -1,7 +1,7 @@
 # ADR 0003: AI Service Proxy via Cloudflare Worker
 
 ## Status
-Diterima
+Superseded (2026-12-06) — Digantikan oleh arsitektur 100% on-device / local-only sesuai `AGENTS.md` (TF.js MobileNet lokal + heuristik NLP lokal di `js/ai.js`, tanpa server/cloud proxy).
 
 ## Konteks
 Fitur AI (analisis dokumen, hapus objek) membutuhkan akses ke Google Gemini API tanpa mengekspos API Key ke frontend.

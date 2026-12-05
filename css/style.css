@@ -2827,3 +2827,31 @@ html, body {
   background: var(--color-background);
   color: var(--color-foreground);
 }
+
+/* Mobile Touch Target Accessibility (>= 32px) */
+@media (max-width: 768px) {
+  .lang-select {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  .remove-page-btn {
+    width: 24px;
+    height: 24px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px;
+    top: -6px;
+    right: -6px;
+  }
+  .mode-btn,
+  .scale-btn,
+  .crop-preset-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+  }
+  .sig-color-btn,
+  .wm-color-btn {
+    width: 32px;
+    height: 32px;
+  }
+}

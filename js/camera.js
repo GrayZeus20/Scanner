@@ -284,15 +284,18 @@ const camera = {
 
   cancel() {
     if (this.capturedCount > 0) {
-      // "Batal" harus benar-benar membuang foto hasil capture sesi ini —
-      // dulu foto tetap masuk editor dan tersimpan di sesi berikutnya
+      // Roll back captured pages via SessionStore seam instead of mutating app.state directly
       const captured = this.capturedCount;
-      app.state.pages.splice(Math.max(0, app.state.pages.length - captured), captured);
-      app.state.currentPageIndex = Math.min(
-        app.state.currentPageIndex,
-        Math.max(0, app.state.pages.length - 1)
-      );
-      app.state.dirty = app.state.pages.length > 0;
+      if (window.sessionStore) {
+        window.sessionStore.rollbackLastN(captured);
+      } else {
+        app.state.pages.splice(Math.max(0, app.state.pages.length - captured), captured);
+        app.state.currentPageIndex = Math.min(
+          app.state.currentPageIndex,
+          Math.max(0, app.state.pages.length - 1)
+        );
+        app.state.dirty = app.state.pages.length > 0;
+      }
       if (app.state.pages.length > 0) {
         app.updatePagesTray();
         app.renderPage(app.state.currentPageIndex);

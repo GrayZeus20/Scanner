@@ -1,25 +1,31 @@
-const CACHE_NAME = 'webscanner-v22';
+const CACHE_NAME = 'webscanner-v23';
 const SHARE_CACHE = 'webscanner-share-target';
 
 const LOCAL_ASSETS = [
   './',
   'index.html',
-  // Kunci cache HARUS sama dengan URL request di index.html (?v=22),
+  // Kunci cache HARUS sama dengan URL request di index.html (?v=23),
   // kalau tidak, cold start offline tidak match → halaman tanpa style
-  'css/style.css?v=22',
-  'css/dark-mode.css?v=22',
+  'css/style.css?v=23',
+  'css/dark-mode.css?v=23',
   'js/config.js',
   'js/i18n.js',
-  'js/camera.js',
-  'js/edge-detection.js',
+  'js/wasm-cv.js',
+  'js/hd-enhance.js',
   'js/ml-detector.js',
+  'js/edge-detection.js',
+  'js/page-render.js',
+  'js/storage.js',
+  'js/session-store.js',
+  'js/camera.js',
   'js/manual-crop.js',
   'js/pdf-export.js',
-  'js/storage.js',
   'js/deepscan.js',
   'js/ocr.js',
   'js/inpaint.js',
   'js/ai.js',
+  'js/signature-overlay.js',
+  'js/canvas-viewport.js',
   'js/app.js',
   'js/filter-worker.js',
   'manifest.json',

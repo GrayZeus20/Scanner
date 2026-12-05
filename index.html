@@ -22,8 +22,8 @@
   <meta property="og:description" content="Web document scanner dengan deteksi sudut otomatis, filter, OCR lokal, dan ekspor PDF 100% offline di perangkat.">
   <meta property="og:image" content="icons/icon-512.png">
   <meta property="og:type" content="website">
-  <link rel="stylesheet" href="css/style.css?v=22">
-  <link rel="stylesheet" href="css/dark-mode.css?v=22">
+  <link rel="stylesheet" href="css/style.css?v=23">
+  <link rel="stylesheet" href="css/dark-mode.css?v=23">
   <link rel="manifest" href="manifest.json">
   <script src="https://unpkg.com/lucide@0.460.0" async data-optional-icons></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" async></script>
@@ -782,19 +782,24 @@
     <input type="file" id="fileInput" accept="image/*" multiple hidden>
   </div>
 
+  <script src="js/hd-enhance.js"></script>
   <script src="js/ml-detector.js"></script>
   <script src="js/config.js"></script>
   <script src="js/ai.js"></script>
   <script src="js/i18n.js"></script>
-  <script src="js/camera.js"></script>
   <script src="js/wasm-cv.js"></script>
   <script src="js/edge-detection.js"></script>
+  <script src="js/page-render.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/session-store.js"></script>
+  <script src="js/camera.js"></script>
   <script src="js/manual-crop.js"></script>
   <script src="js/pdf-export.js"></script>
-  <script src="js/storage.js"></script>
   <script src="js/deepscan.js"></script>
   <script src="js/ocr.js"></script>
   <script src="js/inpaint.js"></script>
+  <script src="js/signature-overlay.js"></script>
+  <script src="js/canvas-viewport.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

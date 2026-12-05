@@ -236,73 +236,31 @@ const pdfExport = {
     }
   },
 
-  /** Build PDF as Blob (no auto-download) — used by folder save path. */
+  /** Build PDF as Blob from an array of canvases (delegates to toPdfBlobFromPages to eliminate duplication). */
   async toPdfBlob(canvases, qualityOverride, opts = {}) {
     const canvasList = Array.isArray(canvases) ? canvases : [canvases];
-    const quality = qualityOverride || 0.85;
-    const searchable = opts.searchable !== false;
-    const ocrPages = Array.isArray(opts.ocrPages) ? opts.ocrPages : [];
-
     if (canvasList.length === 0) {
       throw new Error('Tidak ada halaman untuk diekspor.');
     }
-
-    let jsPDF = null;
-    try {
-      jsPDF = await this.ensureJsPdf();
-    } catch (err) {
-      console.warn('jsPDF unavailable, using built-in offline PDF encoder:', err?.message || err);
-    }
-
-    if (!jsPDF) {
-      const entries = canvasList.map((canvas) => {
-        if (!canvas || canvas.width === 0 || canvas.height === 0) {
-          throw new Error('Salah satu halaman tidak valid.');
-        }
-        const imgData = this._prepareCanvas(canvas, quality);
-        return {
-          jpegBytes: this._dataUrlToBytes(imgData),
-          width: canvas.width,
-          height: canvas.height
-        };
-      });
-      return this._buildMinimalPdfBlob(entries);
-    }
-
-    const pdf = new jsPDF('p', 'mm', 'a4');
-    const pdfWidth = pdf.internal.pageSize.getWidth();
-    const pdfHeight = pdf.internal.pageSize.getHeight();
-
-    for (let i = 0; i < canvasList.length; i++) {
-      const canvas = canvasList[i];
-      if (!canvas || canvas.width === 0 || canvas.height === 0) {
-        throw new Error('Salah satu halaman tidak valid.');
+    const ocrPages = Array.isArray(opts.ocrPages) ? opts.ocrPages : [];
+    // Clone references so caller-owned canvases are not zeroed by toPdfBlobFromPages's finally cleanup
+    return this.toPdfBlobFromPages(
+      canvasList.length,
+      (idx) => {
+        const src = canvasList[idx];
+        if (!src || src.width === 0 || src.height === 0) return null;
+        const copy = document.createElement('canvas');
+        copy.width = src.width;
+        copy.height = src.height;
+        copy.getContext('2d').drawImage(src, 0, 0);
+        return copy;
+      },
+      qualityOverride,
+      {
+        searchable: opts.searchable !== false,
+        getOcrData: (idx) => ocrPages[idx] || null
       }
-
-      const imgData = this._prepareCanvas(canvas, quality);
-      const canvasRatio = canvas.width / canvas.height;
-      const pdfRatio = pdfWidth / pdfHeight;
-
-      let imgW, imgH;
-      if (canvasRatio > pdfRatio) {
-        imgW = pdfWidth - 20;
-        imgH = imgW / canvasRatio;
-      } else {
-        imgH = pdfHeight - 20;
-        imgW = imgH * canvasRatio;
-      }
-
-      const x = (pdfWidth - imgW) / 2;
-      const y = (pdfHeight - imgH) / 2;
-
-      if (i > 0) pdf.addPage();
-      pdf.addImage(imgData, 'JPEG', x, y, imgW, imgH);
-      if (searchable && ocrPages[i]) {
-        this._embedSearchableText(pdf, ocrPages[i], x, y, imgW, imgH, canvas.width, canvas.height);
-      }
-    }
-
-    return pdf.output('blob');
+    );
   },
 
   async toPdfBlobFromPages(pageCount, renderPage, qualityOverride, opts = {}) {
@@ -474,16 +432,74 @@ const pdfExport = {
     return new Blob([arr], { type: mime });
   },
 
-  /** Fallback path — browser anchor download (kept for compatibility). */
-  async exportToPdf(canvases, qualityOverride) {
-    const blob = await this.toPdfBlob(canvases, qualityOverride);
-    this._downloadBlob(blob, 'scan_' + Date.now() + '.pdf');
-    return true;
+  sanitizeFilename(raw, fallback) {
+    const cleaned = (raw || '').trim()
+      .replace(/\.(pdf|png|jpe?g)$/i, '')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+    return cleaned || fallback;
   },
 
-  exportToImage(canvas, format, customName, qualityOverride) {
-    const blob = this.toImageBlob(canvas, format, qualityOverride);
-    this._downloadBlob(blob, customName || ('scan_' + Date.now() + '.' + format));
+  async getFolderStatusLabel() {
+    const dirName = typeof config !== 'undefined' ? config.DOWNLOAD.dirName : 'Scanner';
+    try {
+      const handle = await storage.getDirHandle();
+      return handle ? `${handle.name}/${dirName}/` : `${dirName}/ (browser download)`;
+    } catch (_) {
+      return `${dirName}/ (browser download)`;
+    }
+  },
+
+  /**
+   * File-delivery adapter: writes jobs [{name, blob}] into the user's chosen Scanner/ folder
+   * via File System Access API (with timeout guards so export never hangs), falling back to
+   * staggered anchor downloads when unavailable or denied. Returns true if folder write was used.
+   */
+  async saveFiles(jobs, { onProgress } = {}) {
+    const withTimeout = (promise, ms) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('folder-timeout')), ms);
+      promise.then(
+        (v) => { clearTimeout(timer); resolve(v); },
+        (e) => { clearTimeout(timer); reject(e); }
+      );
+    });
+
+    const dirName = typeof config !== 'undefined' ? config.DOWNLOAD.dirName : 'Scanner';
+    const handle = await storage.getDirHandle().catch(() => null);
+    if (handle && window.showDirectoryPicker) {
+      try {
+        if (handle.queryPermission) {
+          let perm = await withTimeout(handle.queryPermission({ mode: 'readwrite' }), 4000);
+          if (perm !== 'granted') perm = await withTimeout(handle.requestPermission({ mode: 'readwrite' }), 8000);
+          if (perm !== 'granted') throw new Error('permission-denied');
+        }
+        const dir = await withTimeout(handle.getDirectoryHandle(dirName, { create: true }), 5000);
+        let i = 0;
+        for (const job of jobs) {
+          const fh = await withTimeout(dir.getFileHandle(job.name, { create: true }), 5000);
+          const writer = await withTimeout(fh.createWritable(), 5000);
+          await withTimeout(writer.write(job.blob), 15000);
+          await withTimeout(writer.close(), 5000);
+          i++;
+          onProgress?.(Math.round((i / jobs.length) * 100));
+        }
+        return true;
+      } catch (err) {
+        if (err?.name === 'AbortError') return false;
+        console.warn('Folder write failed, falling back to browser download:', err);
+      }
+    }
+
+    for (let i = 0; i < jobs.length; i++) {
+      this._downloadBlob(jobs[i].blob, `${dirName}-` + jobs[i].name);
+      if (i < jobs.length - 1) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    return false;
   },
 
   _downloadBlob(blob, filename) {

@@ -234,13 +234,6 @@ const aiEngine = {
     }
 
     return output;
-  },
-
-  /**
-   * Backward-compatibility wrapper for any legacy call to analyzeCloud
-   */
-  async analyzeCloud(text, imageDataUrl = null) {
-    return this.analyzeLocal(text);
   }
 };
 

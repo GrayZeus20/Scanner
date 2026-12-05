@@ -564,27 +564,17 @@ const app = {
   },
 
   registerEvents() {
+    if (window.sessionStore) window.sessionStore.bind(this.state);
+
     this.EVENTS['session:create'] = async ({ name, pages } = {}) => {
-      const src = pages || this.state.pages;
-      if (!src.length) return null;
-      const sessionPages = src.map((p, i) => ({
-        name: p.name || `page_${i + 1}.jpg`,
-        image: p.originalImage?.src || p.image || p.pendingSrc || '',
-        w: p.w || p.originalImage?.naturalWidth || 0,
-        h: p.h || p.originalImage?.naturalHeight || 0
-      }));
-      if (sessionPages.length > config.MAX_SESSION_PAGES) { this.showToast(t('sessionFull'), 'error'); return null; }
       try {
-        let saved;
-        if (this.state.activeSessionId) {
-          saved = await storage.updateSession(this.state.activeSessionId, { pages: sessionPages });
-        } else {
-          saved = await storage.saveSession(name, sessionPages);
-          this.state.activeSessionId = saved.id;
+        const res = await sessionStore.persistCurrentSession({ name, pages });
+        if (!res.ok) {
+          if (res.reason === 'full') this.showToast(t('sessionFull'), 'error');
+          return null;
         }
-        this.state.dirty = false;
         this.emit('session:refresh');
-        return saved;
+        return res.saved;
       } catch (err) {
         console.error('session:create failed:', err);
         if (err?.name === 'QuotaExceededError') this.showToast(t('storageFull'), 'error');
@@ -1054,244 +1044,27 @@ const app = {
   },
 
   initZoomControls() {
-    const canvas = document.getElementById('mainCanvas');
-    const wrapper = document.getElementById('canvasWrapper');
-
-    const isInteractive = (e) => {
-      const t = e.target;
-      return t.closest('button') || t.closest('.nav-btn') || t.closest('.zoom-btn') || 
-             t.closest('.camera-action-btn') || t.closest('.filter-action-btn') || 
-             t.closest('.export-btn') || t.closest('.tool-action-btn') || 
-             t.closest('.crop-action-btn') || t.closest('.crop-handle') || 
-             t.closest('.toggle') || t.closest('select') || t.closest('input') ||
-             t.closest('.flash-btn') || t.closest('.inpaint-toolbar') ||
-             t.closest('#maskCanvas');
-    };
-
-    // --- Inertia state ---
-    let velX = 0, velY = 0, inertiaId = null;
-
-    const stopInertia = () => {
-      if (inertiaId) { cancelAnimationFrame(inertiaId); inertiaId = null; }
-    };
-
-    const startInertia = () => {
-      stopInertia();
-      const step = () => {
-        velX *= 0.92; velY *= 0.92;
-        if (Math.abs(velX) < 0.5 && Math.abs(velY) < 0.5) return;
-        this.state.panX += velX;
-        this.state.panY += velY;
-        this.updatePan();
-        inertiaId = requestAnimationFrame(step);
-      };
-      inertiaId = requestAnimationFrame(step);
-    };
-
-    // Track velocity for inertia
-    let lastMoveX = 0, lastMoveY = 0, lastMoveTime = 0;
-
-    // --- Mouse wheel zoom (pinch-friendly) ---
-    wrapper.addEventListener('wheel', (e) => {
-      if (isInteractive(e)) return;
-      if (this.state.isCropping) return;
-      e.preventDefault();
-      const factor = e.deltaY > 0 ? 0.9 : 1.1;
-      this.setZoom(this.state.zoom * factor, e.clientX, e.clientY);
-    }, { passive: false });
-
-    // --- Touch events with inertia & horizontal page swipe ---
-    let lastDist = 0;
-    let swipeStartX = 0, swipeStartY = 0, swipeStartTime = 0, swipeEligible = false;
-
-    wrapper.addEventListener('touchstart', (e) => {
-      if (isInteractive(e)) return;
-      if (this.state.isCropping) return;
-      stopInertia();
-      if (e.touches.length === 2) {
-        lastDist = this.getTouchDistance(e.touches);
-        this.state.isPanning = false; // gestur pinch dimulai — batalkan pan
-        swipeEligible = false;
-      } else if (e.touches.length === 1) {
-        this.state.isPanning = true;
-        this.state.panStartX = e.touches[0].clientX - this.state.panX;
-        this.state.panStartY = e.touches[0].clientY - this.state.panY;
-        lastMoveX = e.touches[0].clientX;
-        lastMoveY = e.touches[0].clientY;
-        lastMoveTime = performance.now();
-        swipeStartX = e.touches[0].clientX;
-        swipeStartY = e.touches[0].clientY;
-        swipeStartTime = lastMoveTime;
-        swipeEligible = this.state.zoom <= 1.05 && this.state.pages.length > 1;
-      }
-    }, { passive: true });
-
-    wrapper.addEventListener('touchmove', (e) => {
-      if (e.touches.length === 2) {
-        if (this.state.isCropping) return;
-        e.preventDefault();
-        const dist = this.getTouchDistance(e.touches);
-        // lastDist bisa 0 kalau touchstart tadi early-return (gestur mulai
-        // di atas kontrol) — hindari div-by-zero yang melonjakkan zoom ke 500%
-        if (!lastDist || dist <= 0) { lastDist = dist || 1; return; }
-        const mid = this.getTouchMidpoint(e.touches);
-        this.setZoom(this.state.zoom * (dist / lastDist), mid.x, mid.y);
-        lastDist = dist;
-      } else if (e.touches.length === 1 && this.state.isPanning) {
-        if (this.state.isCropping) return;
-        e.preventDefault();
-        const cx = e.touches[0].clientX;
-        const cy = e.touches[0].clientY;
-        this.state.panX = cx - this.state.panStartX;
-        this.state.panY = cy - this.state.panStartY;
-        velX = cx - lastMoveX;
-        velY = cy - lastMoveY;
-        lastMoveX = cx;
-        lastMoveY = cy;
-        lastMoveTime = performance.now();
-        this.updatePan();
-      }
-    }, { passive: false });
-
-    wrapper.addEventListener('touchend', (e) => {
-      if (e.touches.length === 0 && this.state.isPanning) {
-        this.state.isPanning = false;
-        if (swipeEligible && this.state.zoom <= 1.05 && this.state.pages.length > 1 && !this.state.isCropping) {
-          const touch = e.changedTouches?.[0];
-          const dx = (touch ? touch.clientX : lastMoveX) - swipeStartX;
-          const dy = (touch ? touch.clientY : lastMoveY) - swipeStartY;
-          const dt = performance.now() - swipeStartTime;
-          swipeEligible = false;
-          if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 450) {
-            const nextIdx = this.state.currentPageIndex + (dx < 0 ? 1 : -1);
-            if (nextIdx >= 0 && nextIdx < this.state.pages.length) {
-              this.goToPage(nextIdx);
-              return;
-            }
-          }
-        }
-        swipeEligible = false;
-        if (Math.abs(velX) > 1 || Math.abs(velY) > 1) startInertia();
-      }
-    });
-
-    wrapper.addEventListener('touchcancel', () => {
-      this.state.isPanning = false;
-    });
-
-    // --- Mouse drag with inertia ---
-    wrapper.addEventListener('mousedown', (e) => {
-      if (isInteractive(e)) return;
-      if (this.state.isCropping) return;
-      stopInertia();
-      this.state.isPanning = true;
-      this.state.panStartX = e.clientX - this.state.panX;
-      this.state.panStartY = e.clientY - this.state.panY;
-      lastMoveX = e.clientX;
-      lastMoveY = e.clientY;
-      lastMoveTime = performance.now();
-      velX = 0; velY = 0;
-      wrapper.style.cursor = 'grabbing';
-    });
-
-    wrapper.addEventListener('mousemove', (e) => {
-      if (!this.state.isPanning) return;
-      const cx = e.clientX, cy = e.clientY;
-      this.state.panX = cx - this.state.panStartX;
-      this.state.panY = cy - this.state.panStartY;
-      velX = cx - lastMoveX;
-      velY = cy - lastMoveY;
-      lastMoveX = cx;
-      lastMoveY = cy;
-      lastMoveTime = performance.now();
-      this.updatePan();
-    });
-
-    wrapper.addEventListener('mouseup', () => {
-      if (!this.state.isPanning) return;
-      this.state.isPanning = false;
-      wrapper.style.cursor = 'grab';
-      if (Math.abs(velX) > 1 || Math.abs(velY) > 1) startInertia();
-    });
-
-    wrapper.addEventListener('mouseleave', () => {
-      if (!this.state.isPanning) return;
-      this.state.isPanning = false;
-      wrapper.style.cursor = 'grab';
-    });
-
-    // --- Zoom buttons ---
-    document.getElementById('zoomInBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setZoom(this.state.zoom + 0.2);
-    });
-    document.getElementById('zoomOutBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setZoom(this.state.zoom - 0.2);
-    });
-    document.getElementById('zoomResetBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.resetZoom();
-      this.showToast(t('resetPosition'));
-    });
+    window.canvasViewport?.init(this);
   },
 
   setZoom(newZoom, centerX, centerY) {
-    const canvas = document.getElementById('mainCanvas');
-    const wrapper = document.getElementById('canvasWrapper');
-    const oldZoom = this.state.zoom;
-    
-    this.state.zoom = Math.max(0.3, Math.min(newZoom, 5));
-    if (this.state.zoom === 1) {
-      this.state.panX = 0;
-      this.state.panY = 0;
-    }
-    
-    // Adjust pan to zoom toward center
-    if (centerX !== undefined && centerY !== undefined) {
-      const rect = wrapper.getBoundingClientRect();
-      const x = centerX - rect.left - rect.width / 2;
-      const y = centerY - rect.top - rect.height / 2;
-      this.state.panX = x - (x - this.state.panX) * (this.state.zoom / oldZoom);
-      this.state.panY = y - (y - this.state.panY) * (this.state.zoom / oldZoom);
-    }
-    
-    this.updatePan();
-    // Tanpa toast per-frame: spam pada tiap wheel tick / pinch frame
+    window.canvasViewport?.setZoom(newZoom, centerX, centerY);
   },
 
   resetZoom() {
-    this.state.zoom = 1;
-    this.state.panX = 0;
-    this.state.panY = 0;
-    this.updatePan();
+    window.canvasViewport?.resetZoom();
   },
 
   updatePan() {
-    const canvas = document.getElementById('mainCanvas');
-    // Allow panning even at zoom 1 for a more natural feel
-    const limit = (val, max) => Math.max(-max, Math.min(max, val));
-    // Provide a reasonable panning area, e.g. 50% of the image size beyond edges
-    const maxPanX = (this.canvas.width * this.state.zoom) / 2;
-    const maxPanY = (this.canvas.height * this.state.zoom) / 2;
-    
-    this.state.panX = limit(this.state.panX, maxPanX);
-    this.state.panY = limit(this.state.panY, maxPanY);
-
-    canvas.style.transform = `scale(${this.state.zoom}) translate(${this.state.panX / this.state.zoom}px, ${this.state.panY / this.state.zoom}px)`;
+    window.canvasViewport?.updatePan();
   },
 
   getTouchDistance(touches) {
-    const dx = touches[0].clientX - touches[1].clientX;
-    const dy = touches[0].clientY - touches[1].clientY;
-    return Math.sqrt(dx * dx + dy * dy);
+    return window.canvasViewport ? window.canvasViewport.getTouchDistance(touches) : 0;
   },
 
   getTouchMidpoint(touches) {
-    return {
-      x: (touches[0].clientX + touches[1].clientX) / 2,
-      y: (touches[0].clientY + touches[1].clientY) / 2
-    };
+    return window.canvasViewport ? window.canvasViewport.getTouchMidpoint(touches) : { x: 0, y: 0 };
   },
 
   showEditor() {
@@ -1776,18 +1549,8 @@ const app = {
 
   getExportFilename() {
     const input = document.getElementById('exportFilename');
-    const raw = (input?.value || '').trim();
-    if (raw) {
-      const sanitized = raw
-        .replace(/\.(pdf|png|jpe?g)$/i, '')
-        .replace(/[\\/:*?"<>|]+/g, '_')
-        .replace(/\s+/g, '_')
-        .replace(/_+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 80);
-      if (sanitized) return sanitized;
-    }
-    return `${this.sessionLabel()}_${new Date().toISOString().slice(0, 10)}`;
+    const fallback = `${this.sessionLabel()}_${new Date().toISOString().slice(0, 10)}`;
+    return pdfExport.sanitizeFilename(input?.value || '', fallback);
   },
 
   getExportTargetBytes() {
@@ -1799,12 +1562,7 @@ const app = {
   async updateFolderStatus() {
     const el = document.getElementById('folderStatus');
     if (!el) return;
-    try {
-      const handle = await storage.getDirHandle();
-      el.textContent = handle ? `${handle.name}/${config.DOWNLOAD.dirName}/` : `${config.DOWNLOAD.dirName}/ (browser download)`;
-    } catch (_) {
-      el.textContent = `${config.DOWNLOAD.dirName}/ (browser download)`;
-    }
+    el.textContent = await pdfExport.getFolderStatusLabel();
   },
 
   /** Explain-then-ask helper: modal klarifikasi izin folder, resolve true = lanjut minta akses browser. */
@@ -1869,47 +1627,11 @@ const app = {
     }
   },
 
-  /** Write jobs [{name, blob}] into Scanner/ folder; anchor fallback with timeout guard so export never hangs. */
+  /** Delegate file delivery to pdfExport adapter (FS Access with timeout -> anchor fallback). */
   async saveFiles(jobs) {
-    const withTimeout = (promise, ms) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('folder-timeout')), ms);
-      promise.then(
-        (v) => { clearTimeout(timer); resolve(v); },
-        (e) => { clearTimeout(timer); reject(e); }
-      );
+    return pdfExport.saveFiles(jobs, {
+      onProgress: (pct) => this.showDlProgress(true, pct, t('downloadProgress'))
     });
-
-    const handle = await storage.getDirHandle().catch(() => null);
-    if (handle && window.showDirectoryPicker) {
-      try {
-        if (handle.queryPermission) {
-          let perm = await withTimeout(handle.queryPermission({ mode: 'readwrite' }), 4000);
-          if (perm !== 'granted') perm = await withTimeout(handle.requestPermission({ mode: 'readwrite' }), 8000);
-          if (perm !== 'granted') throw new Error('permission-denied');
-        }
-        const dir = await withTimeout(handle.getDirectoryHandle(config.DOWNLOAD.dirName, { create: true }), 5000);
-        let i = 0;
-        for (const job of jobs) {
-          const fh = await withTimeout(dir.getFileHandle(job.name, { create: true }), 5000);
-          const writer = await withTimeout(fh.createWritable(), 5000);
-          await withTimeout(writer.write(job.blob), 15000);
-          await withTimeout(writer.close(), 5000);
-          i++;
-          this.showDlProgress(true, Math.round((i / jobs.length) * 100), t('downloadProgress'));
-        }
-        return true;
-      } catch (err) {
-        if (err?.name === 'AbortError') return false;
-        console.warn('Folder write failed, falling back to browser download:', err);
-      }
-    }
-    for (let i = 0; i < jobs.length; i++) {
-      pdfExport._downloadBlob(jobs[i].blob, 'Scanner-' + jobs[i].name);
-      if (i < jobs.length - 1) {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-    return false;
   },
 
   async performExport(format) {
@@ -2042,47 +1764,19 @@ const app = {
       const filters = { ...(page._filters || this.state.filters) };
       const canvas = this.canvas;
       const ctx = this.ctx;
-      const img = page.originalImage;
-
-      // Restore opacity if coming from Before/After
       canvas.style.opacity = '1';
 
-      const w = this.state.canvasWidth;
-      const h = this.state.canvasHeight;
+      // Render CSS + shadowRemoval + B&W via unified PageRender module
+      const { sharpness, ...nonSharpFilters } = filters;
+      await pageRender.renderToCanvas(canvas, page.originalImage, { ...nonSharpFilters, sharpness: 0 }, {
+        width: this.state.canvasWidth,
+        height: this.state.canvasHeight,
+        useWorker: false
+      });
 
-      ctx.filter = [
-        `brightness(${100 + filters.brightness}%)`,
-        `contrast(${100 + filters.contrast}%)`,
-        `saturate(${100 + filters.saturation}%)`,
-        filters.grayscale ? 'grayscale(100%)' : '',
-        filters.sepia ? 'sepia(100%)' : '',
-        filters.invert ? 'invert(100%)' : '',
-      ].filter(Boolean).join(' ');
-
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
-
-      // Reset filter after drawing so getImageData reads actual pixel values
-      ctx.filter = 'none';
-
-      if (filters.shadowRemove && window.MLDetector?.applyShadowRemovalInPlace) {
-        window.MLDetector.applyShadowRemovalInPlace(ctx, canvas.width, canvas.height, 1.0);
-      }
-
-      if (filters.bw) {
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const data = imageData.data;
-        for (let i = 0; i < data.length; i += 4) {
-          const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
-          const val = avg > filters.threshold ? 255 : 0;
-          data[i] = data[i + 1] = data[i + 2] = val;
-        }
-        ctx.putImageData(imageData, 0, 0);
-      }
-
-      if (filters.sharpness > 0) {
+      if ((sharpness || 0) > 0) {
         try {
-          await this.applySharpness(filters.sharpness);
+          await this.applySharpness(sharpness);
         } catch (err) {
           console.error('Sharpness filter failed:', err);
           this.showToast(t('error') + ': ' + err.message, 'error');
@@ -2243,32 +1937,15 @@ const app = {
     this.showToast(t('processing'));
 
     try {
-      // 1. Detect document contour & corners using on-device ML/CV
-      let result = window.MLDetector?.detect
+      // 1. Detect document contour & corners via unified DocumentGeometry seam
+      const result = window.MLDetector?.detect
         ? await window.MLDetector.detect(this.canvas)
-        : (typeof edgeDetection !== 'undefined' ? edgeDetection.detectContour(this.canvas) : null);
+        : (typeof edgeDetection !== 'undefined' ? edgeDetection.detectDocument(this.canvas, { minConfidence: 0.3 }) : null);
 
-      if (!result || result.confidence < 0.3) {
-        if (typeof edgeDetection !== 'undefined') {
-          result = edgeDetection.detectContour(this.canvas, { relaxed: true });
-        }
-      }
-
-      // 2. If valid 4 corners found, perform perspective warp directly
+      // 2. If valid 4 corners found, perform perspective warp directly via edgeDetection.warpQuad
       if (result && result.corners && result.corners.length === 4) {
-        const ordered = (typeof edgeDetection !== 'undefined' && edgeDetection.orderCorners)
-          ? edgeDetection.orderCorners(result.corners)
-          : result.corners;
-
-        const topW = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-        const botW = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-        const leftH = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-        const rightH = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-        const targetW = Math.max(30, Math.round(Math.max(topW, botW)));
-        const targetH = Math.max(30, Math.round(Math.max(leftH, rightH)));
-
-        const warped = (typeof edgeDetection !== 'undefined' && edgeDetection.warpPerspective)
-          ? edgeDetection.warpPerspective(this.canvas, ordered, targetW, targetH)
+        const warped = (typeof edgeDetection !== 'undefined' && typeof edgeDetection.warpQuad === 'function')
+          ? edgeDetection.warpQuad(this.canvas, result.corners, { minSize: 30 })
           : null;
 
         if (warped && warped.width >= 20 && warped.height >= 20) {
@@ -2313,15 +1990,9 @@ const app = {
     if (!this.state.imageLoaded) return;
     this.showToast(t('processing'));
     try {
-      let result = window.MLDetector?.detect
+      const result = window.MLDetector?.detect
         ? await window.MLDetector.detect(this.canvas)
-        : (typeof edgeDetection !== 'undefined' ? edgeDetection.detectContour(this.canvas) : null);
-
-      if (!result || result.confidence < 0.25) {
-        if (typeof edgeDetection !== 'undefined') {
-          result = edgeDetection.detectContour(this.canvas, { relaxed: true });
-        }
-      }
+        : (typeof edgeDetection !== 'undefined' ? edgeDetection.detectDocument(this.canvas, { minConfidence: 0.25 }) : null);
 
       if (result && result.corners && result.corners.length === 4) {
         manualCrop.setDetectedCorners(result.corners, this.canvas);
@@ -3018,68 +2689,23 @@ const app = {
     }
   },
 
-  // --- Undo/Redo ---
-  // Stack di-scope per halaman: snapshot page 1 tidak boleh dipulihkan ke page 2
+  // --- Undo/Redo (delegated to SessionStore) ---
   pageUndoStack() {
-    const page = this.state.pages[this.state.currentPageIndex];
-    if (!page) return null;
-    if (!page._undoStack) { page._undoStack = []; page._redoStack = []; }
-    return page._undoStack;
+    return sessionStore.pageUndoStack();
   },
 
   pageRedoStack() {
-    const page = this.state.pages[this.state.currentPageIndex];
-    if (!page) return null;
-    if (!page._undoStack) { page._undoStack = []; page._redoStack = []; }
-    return page._redoStack;
+    return sessionStore.pageRedoStack();
   },
 
   saveUndoState() {
-    const page = this.state.pages[this.state.currentPageIndex];
-    if (!page || !page.originalImage) return;
-
-    const stateSnapshot = {
-      imageData: page.originalImage.src,
-      bytes: Math.ceil(page.originalImage.src.length * 0.75),
-      canvasWidth: this.canvas.width,
-      canvasHeight: this.canvas.height,
-      filters: JSON.parse(JSON.stringify(this.state.filters))
-    };
-
-    const undoStack = this.pageUndoStack();
-    if (!undoStack) return;
-    undoStack.push(stateSnapshot);
-    if (undoStack.length > this.state.maxUndoSteps) {
-      undoStack.shift(); // Remove oldest
+    if (sessionStore.saveUndoSnapshot(this.canvas)) {
+      this.updateUndoRedoUI();
     }
-    page._redoStack = []; // Clear redo on new action
-    this.trimUndoHistory();
-    this.updateUndoRedoUI();
   },
 
   trimUndoHistory() {
-    const maxBytes = config.MAX_UNDO_BYTES;
-    const allPages = this.state.pages;
-    const history = () => allPages.flatMap((p) => (p._undoStack || []).concat(p._redoStack || []));
-    const bytes = (state) => state.bytes || Math.ceil((state.imageData?.length || 0) * 0.75);
-
-    let snapshots = history();
-    let totalBytes = snapshots.reduce((sum, state) => sum + bytes(state), 0);
-    while (totalBytes > maxBytes && snapshots.length > 1) {
-      // buang snapshot tertua dari halaman mana pun
-      let oldest = null;
-      for (const p of allPages) {
-        if (p._undoStack?.length) { oldest = p._undoStack.shift(); break; }
-      }
-      if (!oldest) {
-        for (const p of allPages) {
-          if (p._redoStack?.length) { oldest = p._redoStack.shift(); break; }
-        }
-      }
-      if (!oldest) break;
-      totalBytes -= bytes(oldest);
-      snapshots = history();
-    }
+    sessionStore.trimUndoHistory();
   },
 
   async undo() {
@@ -3364,93 +2990,16 @@ const app = {
   },
 
   async renderPageForPdf(index, maxDimension = config.IMAGE_MAX_SIZE) {
-    const page = this.state.pages[index];
-    if (!page) return null;
-    // Filter PER-HALAMAN: dulu filter halaman aktif bocor ke semua halaman.
-    // Halaman yang belum pernah difilter memakai snapshot filters-nya sendiri.
-    const filters = page._filters || this.state.filters;
-    let img = page.originalImage;
-    if (!img && page.pendingSrc) {
-      img = await new Promise((resolve, reject) => {
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.onerror = () => reject(new Error(`Gagal memuat halaman ${index + 1}.`));
-        image.src = page.pendingSrc;
-      });
-    }
-    if (!img) return null;
-
-    const width = img.naturalWidth || img.width;
-    const height = img.naturalHeight || img.height;
-    const scale = Math.min(1, maxDimension / Math.max(width, height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error(`Canvas halaman ${index + 1} tidak dapat dibuat.`);
-    ctx.filter = [
-      `brightness(${100 + filters.brightness}%)`,
-      `contrast(${100 + filters.contrast}%)`,
-      `saturate(${100 + filters.saturation}%)`,
-      filters.grayscale ? 'grayscale(100%)' : '',
-      filters.sepia ? 'sepia(100%)' : '',
-      filters.invert ? 'invert(100%)' : '',
-    ].filter(Boolean).join(' ');
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-    if (filters.shadowRemove && window.MLDetector?.applyShadowRemovalInPlace) {
-      window.MLDetector.applyShadowRemovalInPlace(ctx, canvas.width, canvas.height, 1.0);
-    }
-
-    if (filters.bw) {
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = imageData.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
-        const value = avg > filters.threshold ? 255 : 0;
-        data[i] = data[i + 1] = data[i + 2] = value;
-      }
-      ctx.putImageData(imageData, 0, 0);
-    }
-
-    // Ketajaman ikut diekspor — sebelumnya halaman yang di-sharpen tampil
-    // soft di PDF/JPG karena path ekspor melewati applySharpness
-    if (filters.sharpness > 0) {
-      try {
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const sharpened = this._sharpenImageData(imageData, filters.sharpness);
-        ctx.putImageData(sharpened, 0, 0);
-      } catch (err) {
-        console.warn('Export sharpness skipped:', err);
-      }
-    }
-    return canvas;
+    return pageRender.renderPageOffscreen(
+      this.state.pages[index],
+      this.state.filters,
+      maxDimension,
+      index + 1
+    );
   },
 
-  /** Convolution sharpen sinkron (tanpa worker) untuk path ekspor. */
   _sharpenImageData(imageData, amount) {
-    const { width, height } = imageData;
-    const src = imageData.data;
-    const out = new ImageData(width, height);
-    const dst = out.data;
-    const k = amount / 50; // sinkron dengan filter-worker.js
-    const center = 1 + 4 * k;
-    const neighbor = -k;
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        for (let ch = 0; ch < 3; ch++) {
-          const up = y > 0 ? src[i - width * 4 + ch] : src[i + ch];
-          const down = y < height - 1 ? src[i + width * 4 + ch] : src[i + ch];
-          const left = x > 0 ? src[i - 4 + ch] : src[i + ch];
-          const right = x < width - 1 ? src[i + 4 + ch] : src[i + ch];
-          dst[i + ch] = Math.max(0, Math.min(255,
-            center * src[i + ch] + neighbor * (up + down + left + right)));
-        }
-        dst[i + 3] = src[i + 3];
-      }
-    }
-    return out;
+    return pageRender.sharpenImageData(imageData, amount);
   },
 
   getPageOcrData(index) {
@@ -3528,17 +3077,8 @@ const app = {
         }
 
         if (det && det.corners && det.corners.length === 4 && (det.confidence ?? 0) >= 0.25) {
-          const ordered = (typeof edgeDetection !== 'undefined' && edgeDetection.orderCorners)
-            ? edgeDetection.orderCorners(det.corners)
-            : det.corners;
-          const topW = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-          const botW = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-          const leftH = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-          const rightH = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-          const targetW = Math.max(30, Math.round(Math.max(topW, botW)));
-          const targetH = Math.max(30, Math.round(Math.max(leftH, rightH)));
-          const warped = (typeof edgeDetection !== 'undefined' && edgeDetection.warpPerspective)
-            ? edgeDetection.warpPerspective(workCanvas, ordered, targetW, targetH)
+          const warped = (typeof edgeDetection !== 'undefined' && typeof edgeDetection.warpQuad === 'function')
+            ? edgeDetection.warpQuad(workCanvas, det.corners, { minSize: 30 })
             : null;
 
           if (warped && warped.width >= 20 && warped.height >= 20) {
@@ -3605,128 +3145,37 @@ const app = {
     return true;
   },
 
-  // --- Digital Signature & Watermark Overlay ---
+  // --- Digital Signature & Watermark Overlay (delegated to js/signature-overlay.js) ---
   initSignatureControls() {
-    const modal = document.getElementById('signatureModal');
-    const pad = document.getElementById('signaturePadCanvas');
-    if (!modal || !pad) return;
-
-    const ctx = pad.getContext('2d');
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 2.8;
-    ctx.strokeStyle = this.state.sigColor || '#0f172a';
-
-    let drawing = false;
-    let lastX = 0;
-    let lastY = 0;
-
-    const getCoords = (e) => {
-      const rect = pad.getBoundingClientRect();
-      const clientX = e.touches?.[0]?.clientX ?? e.clientX;
-      const clientY = e.touches?.[0]?.clientY ?? e.clientY;
-      const scaleX = pad.width / Math.max(1, rect.width);
-      const scaleY = pad.height / Math.max(1, rect.height);
-      return {
-        x: (clientX - rect.left) * scaleX,
-        y: (clientY - rect.top) * scaleY
-      };
-    };
-
-    const startDraw = (e) => {
-      e.preventDefault();
-      drawing = true;
-      this.state._sigHasInk = true;
-      const { x, y } = getCoords(e);
-      lastX = x;
-      lastY = y;
-      ctx.strokeStyle = this.state.sigColor || '#0f172a';
-      ctx.fillStyle = this.state.sigColor || '#0f172a';
-      ctx.beginPath();
-      ctx.arc(x, y, 1.4, 0, Math.PI * 2);
-      ctx.fill();
-    };
-
-    const moveDraw = (e) => {
-      if (!drawing) return;
-      e.preventDefault();
-      const { x, y } = getCoords(e);
-      ctx.strokeStyle = this.state.sigColor || '#0f172a';
-      ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      ctx.moveTo(lastX, lastY);
-      ctx.lineTo(x, y);
-      ctx.stroke();
-      lastX = x;
-      lastY = y;
-    };
-
-    const endDraw = () => {
-      drawing = false;
-    };
-
-    pad.addEventListener('mousedown', startDraw);
-    pad.addEventListener('mousemove', moveDraw);
-    window.addEventListener('mouseup', endDraw);
-    pad.addEventListener('touchstart', startDraw, { passive: false });
-    pad.addEventListener('touchmove', moveDraw, { passive: false });
-    window.addEventListener('touchend', endDraw);
-
-    // Tab switching
-    const tabSig = document.getElementById('tabSignatureBtn');
-    const tabWm = document.getElementById('tabWatermarkBtn');
-    const paneSig = document.getElementById('sigPaneSignature');
-    const paneWm = document.getElementById('sigPaneWatermark');
-
-    tabSig?.addEventListener('click', () => {
-      tabSig.classList.add('active');
-      tabWm?.classList.remove('active');
-      paneSig?.classList.remove('hidden');
-      paneWm?.classList.add('hidden');
+    window.signatureOverlay?.init({
+      onToast: (msg, type) => this.showToast(msg, type),
+      getPageCanvas: () => {
+        if (!this.state.imageLoaded || !this.state.pages[this.state.currentPageIndex]) return null;
+        const page = this.state.pages[this.state.currentPageIndex];
+        return {
+          width: this.canvas.width,
+          height: this.canvas.height,
+          drawBase: (bCtx, cw, ch) => {
+            if (page?.originalImage) bCtx.drawImage(page.originalImage, 0, 0, cw, ch);
+            else bCtx.drawImage(this.canvas, 0, 0, cw, ch);
+          }
+        };
+      },
+      onApply: async (dataUrl, toastKey) => {
+        this.saveUndoState();
+        const newImg = new Image();
+        newImg.src = dataUrl;
+        await new Promise(r => { newImg.onload = r; });
+        this.setCurrentPageImage(newImg);
+        await this.applyFilters();
+        this.state.dirty = true;
+        this.showToast(t(toastKey), 'success');
+      }
     });
-    tabWm?.addEventListener('click', () => {
-      tabWm.classList.add('active');
-      tabSig?.classList.remove('active');
-      paneWm?.classList.remove('hidden');
-      paneSig?.classList.add('hidden');
-    });
-
-    // Color pickers
-    document.querySelectorAll('.sig-color-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.sig-color-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.state.sigColor = btn.dataset.color || '#0f172a';
-      });
-    });
-
-    document.querySelectorAll('.wm-color-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.wm-color-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.state.wmColor = btn.dataset.color || '#475569';
-      });
-    });
-
-    const wmOpacity = document.getElementById('watermarkOpacity');
-    const wmOpacityVal = document.getElementById('watermarkOpacityVal');
-    wmOpacity?.addEventListener('input', () => {
-      if (wmOpacityVal) wmOpacityVal.textContent = wmOpacity.value + '%';
-    });
-
-    document.getElementById('clearSignatureBtn')?.addEventListener('click', () => this.clearSignaturePad());
-    document.getElementById('applySignatureBtn')?.addEventListener('click', () => this.applySignatureToPage());
-    document.getElementById('applyWatermarkBtn')?.addEventListener('click', () => this.applyWatermarkToPage());
-    document.getElementById('closeSignatureModal')?.addEventListener('click', () => this.closeSignatureModal());
-    document.getElementById('signatureBackdrop')?.addEventListener('click', () => this.closeSignatureModal());
   },
 
   clearSignaturePad() {
-    const pad = document.getElementById('signaturePadCanvas');
-    if (!pad) return;
-    const ctx = pad.getContext('2d');
-    ctx.clearRect(0, 0, pad.width, pad.height);
-    this.state._sigHasInk = false;
+    window.signatureOverlay?.clearPad();
   },
 
   openSignatureModal() {
@@ -3734,163 +3183,19 @@ const app = {
       this.showToast(t('noImage'));
       return;
     }
-    const modal = document.getElementById('signatureModal');
-    if (!modal) return;
-    modal.classList.remove('hidden');
-    modal.removeAttribute('inert');
-    window.lucide?.createIcons({ root: modal });
+    window.signatureOverlay?.open();
   },
 
   closeSignatureModal() {
-    const modal = document.getElementById('signatureModal');
-    if (!modal) return;
-    modal.classList.add('hidden');
-    modal.setAttribute('inert', '');
+    window.signatureOverlay?.close();
   },
 
   async applySignatureToPage() {
-    if (!this.state.imageLoaded || !this.state.pages[this.state.currentPageIndex]) return;
-    const pad = document.getElementById('signaturePadCanvas');
-    if (!pad || !this.state._sigHasInk) {
-      this.showToast(t('signatureEmpty'), 'warning');
-      return;
-    }
-
-    this.saveUndoState();
-    const pos = document.getElementById('signaturePosition')?.value || 'br';
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    const sigW = Math.round(cw * 0.28);
-    const sigH = Math.round(sigW * (pad.height / pad.width));
-    const margin = Math.max(16, Math.round(Math.min(cw, ch) * 0.04));
-
-    let dx = cw - sigW - margin;
-    let dy = ch - sigH - margin;
-    if (pos === 'bl') {
-      dx = margin;
-    } else if (pos === 'bc') {
-      dx = Math.round((cw - sigW) / 2);
-    } else if (pos === 'cc') {
-      dx = Math.round((cw - sigW) / 2);
-      dy = Math.round((ch - sigH) / 2);
-    }
-
-    const page = this.state.pages[this.state.currentPageIndex];
-    const baseCanvas = document.createElement('canvas');
-    baseCanvas.width = cw;
-    baseCanvas.height = ch;
-    const bCtx = baseCanvas.getContext('2d');
-    if (page?.originalImage) {
-      bCtx.drawImage(page.originalImage, 0, 0, cw, ch);
-    } else {
-      bCtx.drawImage(this.canvas, 0, 0, cw, ch);
-    }
-    bCtx.drawImage(pad, 0, 0, pad.width, pad.height, dx, dy, sigW, sigH);
-
-    const dataUrl = baseCanvas.toDataURL('image/png');
-    baseCanvas.width = 0;
-    baseCanvas.height = 0;
-
-    const newImg = new Image();
-    newImg.src = dataUrl;
-    await new Promise(r => { newImg.onload = r; });
-    this.setCurrentPageImage(newImg);
-    await this.applyFilters();
-    this.state.dirty = true;
-    this.closeSignatureModal();
-    this.showToast(t('signatureApplied'), 'success');
+    return window.signatureOverlay?.applySignature();
   },
 
   async applyWatermarkToPage() {
-    if (!this.state.imageLoaded || !this.state.pages[this.state.currentPageIndex]) return;
-    const textInput = document.getElementById('watermarkTextInput');
-    const wmText = (textInput?.value || '').trim();
-    if (!wmText) {
-      this.showToast(t('watermarkText'), 'warning');
-      return;
-    }
-
-    const style = document.getElementById('watermarkStyle')?.value || 'tiled';
-    const opacityPct = parseInt(document.getElementById('watermarkOpacity')?.value || '25', 10);
-    const alpha = Math.max(0.05, Math.min(0.85, opacityPct / 100));
-    const color = this.state.wmColor || '#475569';
-
-    this.saveUndoState();
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    const page = this.state.pages[this.state.currentPageIndex];
-
-    const baseCanvas = document.createElement('canvas');
-    baseCanvas.width = cw;
-    baseCanvas.height = ch;
-    const bCtx = baseCanvas.getContext('2d');
-    if (page?.originalImage) {
-      bCtx.drawImage(page.originalImage, 0, 0, cw, ch);
-    } else {
-      bCtx.drawImage(this.canvas, 0, 0, cw, ch);
-    }
-
-    bCtx.save();
-    bCtx.globalAlpha = alpha;
-    bCtx.fillStyle = color;
-    bCtx.strokeStyle = color;
-    bCtx.textAlign = 'center';
-    bCtx.textBaseline = 'middle';
-
-    const diag = Math.hypot(cw, ch);
-    if (style === 'tiled') {
-      const fontSize = Math.max(14, Math.round(Math.min(cw, ch) * 0.045));
-      bCtx.font = `700 ${fontSize}px sans-serif`;
-      bCtx.translate(cw / 2, ch / 2);
-      bCtx.rotate(-Math.PI / 6);
-      const stepX = Math.max(fontSize * 6, Math.round( bCtx.measureText(wmText).width + fontSize * 3 ));
-      const stepY = Math.max(fontSize * 3.5, Math.round(fontSize * 4));
-      for (let y = -diag; y <= diag; y += stepY) {
-        for (let x = -diag; x <= diag; x += stepX) {
-          bCtx.fillText(wmText, x, y);
-        }
-      }
-    } else if (style === 'single') {
-      const fontSize = Math.max(24, Math.round(Math.min(cw, ch) * 0.09));
-      bCtx.font = `800 ${fontSize}px sans-serif`;
-      bCtx.translate(cw / 2, ch / 2);
-      bCtx.rotate(-Math.PI / 6);
-      bCtx.fillText(wmText, 0, 0);
-    } else if (style === 'stamp') {
-      const fontSize = Math.max(18, Math.round(Math.min(cw, ch) * 0.055));
-      bCtx.font = `800 ${fontSize}px sans-serif`;
-      bCtx.translate(cw / 2, ch / 2);
-      bCtx.rotate(-Math.PI / 10);
-      const tw = bCtx.measureText(wmText).width;
-      const padX = fontSize * 0.8;
-      const padY = fontSize * 0.6;
-      bCtx.lineWidth = Math.max(3, Math.round(fontSize * 0.14));
-      bCtx.strokeRect(-tw / 2 - padX, -fontSize / 2 - padY, tw + padX * 2, fontSize + padY * 2);
-      bCtx.fillText(wmText, 0, 0);
-    }
-    bCtx.restore();
-
-    const dataUrl = baseCanvas.toDataURL('image/png');
-    baseCanvas.width = 0;
-    baseCanvas.height = 0;
-
-    const newImg = new Image();
-    newImg.src = dataUrl;
-    await new Promise(r => { newImg.onload = r; });
-    this.setCurrentPageImage(newImg);
-    await this.applyFilters();
-    this.state.dirty = true;
-    this.closeSignatureModal();
-    this.showToast(t('watermarkApplied'), 'success');
-  },
-
-  async renderAllPagesForPdf(maxDimension = config.IMAGE_MAX_SIZE) {
-    const canvases = [];
-    for (let index = 0; index < this.state.pages.length; index++) {
-      const canvas = await this.renderPageForPdf(index, maxDimension);
-      if (canvas) canvases.push(canvas);
-    }
-    return canvases;
+    return window.signatureOverlay?.applyWatermark();
   }
 };
 
