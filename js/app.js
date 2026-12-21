@@ -103,7 +103,7 @@ const app = {
     if (show) {
       // Hanya satu sheet terbuka pada satu waktu — tutup sheet lain dulu
       // (mencegah dobel backdrop / sheet kedua kehilangan backdrop saat race)
-      ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet'].forEach((other) => {
+      ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'pdfToolsSheet'].forEach((other) => {
         if (other !== id) {
           const otherEl = document.getElementById(other);
           if (otherEl && !otherEl.classList.contains('hidden')) {
@@ -127,6 +127,7 @@ const app = {
       el.setAttribute('aria-hidden', 'false');
       delete el.dataset.ariaExpanded; // role=dialog tidak punya aria-expanded
       window.lucide?.createIcons({ root: el });
+      if (id === 'exportSheet') this.scheduleCompressInfo();
 
       // Focus first interactive element
       const firstFocusable = el.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
@@ -144,7 +145,7 @@ const app = {
           this._closeSheetNow(el);
         }
         // Hapus backdrop hanya bila tidak ada sheet lain yang sedang memakainya
-        const anyOpen = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet']
+        const anyOpen = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'pdfToolsSheet']
           .some((sid) => !document.getElementById(sid)?.classList.contains('hidden'));
         if (!anyOpen) document.getElementById('sheetBackdrop')?.remove();
       }, 200);
@@ -183,6 +184,7 @@ const app = {
       el.setAttribute('aria-selected', String(el.dataset.lang === this.state.lang));
     });
     this.initEventListeners();
+    window.pdfTools?.init?.();
     this.syncDarkModeUI();
     camera.bindCaptureHandler();
     window.lucide?.createIcons();
@@ -366,7 +368,7 @@ const app = {
     }
 
     // 4. Bottom sheet terbuka
-    const sheets = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet'];
+    const sheets = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'pdfToolsSheet'];
     for (const sheetId of sheets) {
       const sheet = document.getElementById(sheetId);
       if (sheet && !sheet.classList.contains('hidden')) {
@@ -622,7 +624,7 @@ const app = {
             return;
           }
         }
-        const sheets = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet'];
+        const sheets = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'pdfToolsSheet'];
         for (const sheetId of sheets) {
           const sheet = document.getElementById(sheetId);
           if (sheet && !sheet.classList.contains('hidden')) {
@@ -682,13 +684,14 @@ const app = {
           this.renderDlPreviewStrip();
           this.updateFolderStatus();
           this.toggleSheet('exportSheet', true);
+          this.refreshCompressInfo();
           if (window.lucide) window.lucide?.createIcons();
         }
         return;
       }
 
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !this.state.isCropping && this.state.pages.length > 1) {
-        const hasOpenOverlay = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'sessionGuardModal', 'pdfPreviewModal', 'permissionModal', 'signatureModal']
+        const hasOpenOverlay = ['toolsSheet', 'filterSheet', 'ocrSheet', 'exportSheet', 'pdfToolsSheet', 'sessionGuardModal', 'pdfPreviewModal', 'permissionModal', 'signatureModal']
           .some((id) => {
             const el = document.getElementById(id);
             return el && !el.classList.contains('hidden');
@@ -927,6 +930,7 @@ const app = {
       this.renderDlPreviewStrip();
       this.updateFolderStatus();
       this.toggleSheet('exportSheet', true);
+      this.refreshCompressInfo();
       window.lucide?.createIcons();
     });
     document.getElementById('closeExportSheet').addEventListener('click', () => this.toggleSheet('exportSheet', false));
@@ -1038,7 +1042,7 @@ const app = {
       const div = document.createElement('div');
       div.className = 'dl-thumb' + (idx === this.state.currentPageIndex ? ' active' : '');
       div.innerHTML = `<img src="${src}" alt="${this.escapeHtml(page.name || 'page ' + (idx + 1))}"><span>${idx + 1}</span>`;
-      div.onclick = () => { this.goToPage(idx); this.renderDlPreviewStrip(); };
+      div.onclick = () => { this.goToPage(idx); this.renderDlPreviewStrip(); this.refreshCompressInfo(); };
       strip.appendChild(div);
     });
   },
@@ -1109,6 +1113,13 @@ const app = {
     if (!page) return;
     page.originalImage = image;
     page.currentImageData = null;
+    // Image content changed → old crop corners are stale.
+    page.corners = null;
+    page.confidence = 0;
+    page.detected = false;
+    // Every caller mutates page content (rotate/flip/crop/inpaint/HD/signature).
+    // Tanpa ini perubahan tidak dianggap belum tersimpan dan guard bisa terlewat.
+    this.state.dirty = true;
     this.updatePagesTray();
   },
 
@@ -1258,7 +1269,13 @@ const app = {
           }
         } else {
           this.state.dirty = true;
-          const page = { originalImage: img, currentImageData: null };
+          const page = {
+            originalImage: img,
+            currentImageData: null,
+            name: `capture_${Date.now()}.jpg`,
+            w: img.naturalWidth || img.width,
+            h: img.naturalHeight || img.height
+          };
           this.state.pages.push(page);
           this.state.currentPageIndex = this.state.pages.length - 1;
           // CATATAN: activeSessionId sengaja TIDAK di-reset — capture baru
@@ -1457,6 +1474,7 @@ const app = {
       let filterTimeout;
       slider.addEventListener('input', () => {
         this.state.filters[key] = parseFloat(slider.value);
+        this.state.dirty = true;
         const valEl = document.getElementById(valMap[id]);
         if (valEl) valEl.textContent = slider.value;
         
@@ -1467,27 +1485,32 @@ const app = {
 
     document.getElementById('filterGrayscale').addEventListener('change', (e) => {
       this.state.filters.grayscale = e.target.checked;
+      this.state.dirty = true;
       this.applyFilters();
     });
 
     document.getElementById('filterSepia').addEventListener('change', (e) => {
       this.state.filters.sepia = e.target.checked;
+      this.state.dirty = true;
       this.applyFilters();
     });
 
     document.getElementById('filterInvert').addEventListener('change', (e) => {
       this.state.filters.invert = e.target.checked;
+      this.state.dirty = true;
       this.applyFilters();
     });
 
     document.getElementById('filterBW').addEventListener('change', (e) => {
       this.state.filters.bw = e.target.checked;
+      this.state.dirty = true;
       document.getElementById('thresholdGroup').classList.toggle('hidden', !e.target.checked);
       this.applyFilters();
     });
 
     document.getElementById('filterShadowRemove')?.addEventListener('change', (e) => {
       this.state.filters.shadowRemove = e.target.checked;
+      this.state.dirty = true;
       this.applyFilters();
     });
 
@@ -1513,8 +1536,18 @@ const app = {
     if (qualitySlider) {
       qualitySlider.addEventListener('input', () => {
         if (qualityVal) qualityVal.textContent = qualitySlider.value + '%';
+        this._sizeCache = null;
+        this.scheduleCompressInfo();
       });
     }
+    document.getElementById('exportTargetSize')?.addEventListener('change', () => {
+      this._sizeCache = null;
+      this.scheduleCompressInfo();
+    });
+    document.getElementById('exportResolution')?.addEventListener('change', () => {
+      this._sizeCache = null;
+      this.scheduleCompressInfo();
+    });
 
     document.querySelectorAll('.export-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1557,6 +1590,140 @@ const app = {
     const sel = document.getElementById('exportTargetSize');
     const val = parseInt(sel?.value || '0', 10);
     return Number.isFinite(val) && val > 0 ? val : 0;
+  },
+
+  getExportMaxDim() {
+    const sel = document.getElementById('exportResolution');
+    const val = parseInt(sel?.value || '0', 10);
+    return Number.isFinite(val) && val > 0 ? val : config.IMAGE_MAX_SIZE;
+  },
+
+  getExportQuality() {
+    const qualitySlider = document.getElementById('exportQuality');
+    return qualitySlider ? parseInt(qualitySlider.value, 10) / 100 : 0.85;
+  },
+
+  _dataUrlByteLength(src) {
+    if (!src || typeof src !== 'string') return 0;
+    if (src.startsWith('data:')) {
+      const comma = src.indexOf(',');
+      if (comma < 0) return 0;
+      const bodyLen = src.length - comma - 1;
+      const padding = src.endsWith('==') ? 2 : (src.endsWith('=') ? 1 : 0);
+      return Math.max(0, Math.floor(bodyLen * 0.75) - padding);
+    }
+    return 0;
+  },
+
+  /**
+   * Ukur ukuran nyata 1 halaman pada resolusi & kualitas ekspor saat ini.
+   * Hasil: { original, jpg, png, pdf, width, height }
+   */
+  async estimatePageExportSizes(pageIndex = this.state.currentPageIndex) {
+    const page = this.state.pages[pageIndex];
+    if (!page) return null;
+    const quality = this.getExportQuality();
+    const maxDim = this.getExportMaxDim();
+    const src = page.originalImage?.src || page.pendingSrc || '';
+    const cacheKey = `${pageIndex}|${quality}|${maxDim}|${src.length}|${src.slice(-24)}|${JSON.stringify(page._filters || this.state.filters)}`;
+    if (this._sizeCache?.key === cacheKey) return this._sizeCache.value;
+
+    const canvas = await this.renderPageForPdf(pageIndex, maxDim);
+    if (!canvas) return null;
+    try {
+      const jpgBlob = pdfExport.toImageBlob(canvas, 'jpg', quality);
+      const pngBlob = pdfExport.toImageBlob(canvas, 'png');
+      const value = {
+        original: this._dataUrlByteLength(page.originalImage?.src || page.pendingSrc || ''),
+        jpg: jpgBlob.size,
+        png: pngBlob.size,
+        // Header + xref + content stream overhead ≈ 1.2 KB per page
+        pdf: jpgBlob.size + 1200,
+        width: canvas.width,
+        height: canvas.height
+      };
+      this._sizeCache = { key: cacheKey, value };
+      return value;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  },
+
+  scheduleCompressInfo() {
+    const sheet = document.getElementById('exportSheet');
+    if (!sheet || sheet.classList.contains('hidden')) return;
+    clearTimeout(this._compressInfoTimer);
+    this._compressInfoTimer = setTimeout(() => this.refreshCompressInfo(), 250);
+  },
+
+  async refreshCompressInfo() {
+    const el = {
+      original: document.getElementById('compressOriginalSize'),
+      jpg: document.getElementById('compressJpgSize'),
+      png: document.getElementById('compressPngSize'),
+      pdf: document.getElementById('compressPdfSize'),
+      saved: document.getElementById('compressSavedPct'),
+      note: document.getElementById('compressNote')
+    };
+    if (!el.original) return;
+    const pages = this.state.pages;
+    if (!pages.length) {
+      el.original.textContent = el.jpg.textContent = el.png.textContent = el.pdf.textContent = '-';
+      if (el.saved) el.saved.textContent = '';
+      if (el.note) el.note.textContent = '';
+      return;
+    }
+
+    const requestId = (this._compressInfoReqId || 0) + 1;
+    this._compressInfoReqId = requestId;
+    const loading = t('sizeCalculating');
+    el.jpg.textContent = el.png.textContent = el.pdf.textContent = loading;
+
+    try {
+      const sizes = await this.estimatePageExportSizes(this.state.currentPageIndex);
+      if (requestId !== this._compressInfoReqId || !sizes) return;
+      const fmt = (n) => pdfExport.formatBytes(n);
+      el.original.textContent = sizes.original > 0 ? fmt(sizes.original) : '-';
+      el.jpg.textContent = fmt(sizes.jpg);
+      el.png.textContent = fmt(sizes.png);
+      el.pdf.textContent = fmt(sizes.pdf);
+
+      const targetBytes = this.getExportTargetBytes();
+      if (el.saved) {
+        el.saved.textContent = sizes.original > 0 && sizes.jpg < sizes.original
+          ? t('sizeSaving', Math.round((1 - sizes.jpg / sizes.original) * 100))
+          : '';
+      }
+      if (el.note) {
+        const notes = [`${sizes.width}×${sizes.height} px`];
+        if (pages.length > 1) {
+          notes.push(t('sizeTotalEstimate', pages.length, fmt(sizes.pdf * pages.length)));
+        }
+        if (targetBytes > 0) {
+          if (sizes.jpg <= targetBytes) notes.push(t('sizeTargetApplied', fmt(targetBytes)));
+          else notes.push(t('sizeTargetMissed', fmt(targetBytes)));
+        }
+        notes.push(t('sizePngNote'));
+        el.note.textContent = notes.join(' · ');
+      }
+    } catch (err) {
+      if (requestId !== this._compressInfoReqId) return;
+      console.warn('Compress info failed:', err);
+      el.jpg.textContent = el.png.textContent = el.pdf.textContent = '-';
+      if (el.note) el.note.textContent = t('error');
+    }
+  },
+
+  setActualExportSize(totalBytes) {
+    const el = document.getElementById('compressActualSize');
+    if (el && totalBytes > 0) {
+      el.textContent = t('sizeActual', pdfExport.formatBytes(totalBytes));
+    }
+  },
+
+  isPdfNoMargin() {
+    return document.getElementById('pdfNoMarginToggle')?.checked === true;
   },
 
   async updateFolderStatus() {
@@ -1638,10 +1805,10 @@ const app = {
     if (this._exporting) return; // guard double-submission (dobel klik save)
     if (this.state.pages.length === 0) { this.showToast(t('noPagesYet'), 'error'); return; }
     this._exporting = true;
-    const qualitySlider = document.getElementById('exportQuality');
-    const quality = qualitySlider ? parseInt(qualitySlider.value) / 100 : 0.85;
+    const quality = this.getExportQuality();
     const base = this.getExportFilename();
     const targetBytes = this.getExportTargetBytes();
+    const maxDim = this.getExportMaxDim();
 
     this.showDlProgress(true, 10, t('downloadProgress'));
     try {
@@ -1649,32 +1816,34 @@ const app = {
       if (format === 'pdf' || format === 'batchPdf') {
         const pdfOpts = {
           searchable: this.state.searchablePdf !== false,
+          noMargin: this.isPdfNoMargin(),
+          maxDim,
           getOcrData: (index) => this.getPageOcrData(index)
         };
         const blob = targetBytes > 0
           ? (await pdfExport.toPdfBlobWithTargetSize(
               this.state.pages.length,
-              (index, maxDim) => this.renderPageForPdf(index, maxDim),
+              (index, dim) => this.renderPageForPdf(index, dim),
               quality,
               targetBytes,
               pdfOpts
             )).blob
           : await pdfExport.toPdfBlobFromPages(
               this.state.pages.length,
-              (index) => this.renderPageForPdf(index),
+              (index) => this.renderPageForPdf(index, maxDim),
               quality,
               pdfOpts
             );
         jobs = [{ name: `${base}.pdf`, blob }];
       } else if (format === 'batchJpg') {
         for (let index = 0; index < this.state.pages.length; index++) {
-          const canvas = await this.renderPageForPdf(index);
+          const canvas = await this.renderPageForPdf(index, maxDim);
           if (!canvas) continue;
           try {
-            jobs.push({
-              name: `${base}_p${index + 1}.jpg`,
-              blob: pdfExport.toImageBlob(canvas, 'jpg', quality)
-            });
+            const blob = targetBytes > 0
+              ? pdfExport.toImageBlobWithTargetSize(canvas, 'jpg', quality, targetBytes).blob
+              : pdfExport.toImageBlob(canvas, 'jpg', quality);
+            jobs.push({ name: `${base}_p${index + 1}.jpg`, blob });
           } finally {
             canvas.width = 0;
             canvas.height = 0;
@@ -1682,10 +1851,13 @@ const app = {
         }
       } else if (format === 'png' || format === 'jpg') {
         const ext = format === 'png' ? 'png' : 'jpg';
-        const rendered = await this.renderPageForPdf(this.state.currentPageIndex);
+        const rendered = await this.renderPageForPdf(this.state.currentPageIndex, maxDim);
         if (rendered) {
           try {
-            jobs = [{ name: `${base}.${ext}`, blob: pdfExport.toImageBlob(rendered, ext, quality) }];
+            const blob = (targetBytes > 0 && ext === 'jpg')
+              ? pdfExport.toImageBlobWithTargetSize(rendered, 'jpg', quality, targetBytes).blob
+              : pdfExport.toImageBlob(rendered, ext, quality);
+            jobs = [{ name: `${base}.${ext}`, blob }];
           } finally {
             rendered.width = 0;
             rendered.height = 0;
@@ -1697,10 +1869,12 @@ const app = {
         jobs = [{ name: `${base}.jpg`, blob: pdfExport.toImageBlob(this.canvas, 'jpg', quality) }];
       }
 
-      this.showDlProgress(true, 60, t('downloadProgress'));
+      const totalBytes = jobs.reduce((sum, job) => sum + (job.blob?.size || 0), 0);
+      this.setActualExportSize(totalBytes);
+      this.showDlProgress(true, 60, `${t('downloadProgress')} (${pdfExport.formatBytes(totalBytes)})`);
       const usedFolder = await this.saveFiles(jobs);
       this.showDlProgress(true, 100, t('downloadDone'));
-      this.showToast(usedFolder ? t('downloadDone') : t('folderFallback'), 'success');
+      this.showToast(`${usedFolder ? t('downloadDone') : t('folderFallback')} · ${pdfExport.formatBytes(totalBytes)}`, 'success');
       this.toggleSheet('exportSheet', false);
       setTimeout(() => this.showDlProgress(false), 800);
     } catch (err) {
@@ -1833,14 +2007,19 @@ const app = {
       };
 
       worker.onmessage = (e) => {
-        if (e.data.progress !== undefined) {
-          if (progressFill) progressFill.style.width = e.data.progress + '%';
+        // Final worker message also carries progress: 100, so check output first.
+        if (!e.data.output) {
+          if (e.data.progress !== undefined && progressFill) {
+            progressFill.style.width = e.data.progress + '%';
+          }
           return;
         }
 
         try {
-          if (!e.data.output) throw new Error('Worker filter returned no image data.');
-          const output = new ImageData(e.data.output, this.canvas.width, this.canvas.height);
+          const pixels = e.data.output instanceof Uint8ClampedArray
+            ? e.data.output
+            : new Uint8ClampedArray(e.data.output);
+          const output = new ImageData(pixels, this.canvas.width, this.canvas.height);
           this.ctx.putImageData(output, 0, 0);
           finish();
         } catch (err) {
@@ -1885,7 +2064,12 @@ const app = {
     document.getElementById('zoomControls')?.classList.add('hidden');
     
     manualCrop.init();
-    manualCrop.resetCropArea();
+    const page = this.state.pages[this.state.currentPageIndex];
+    if (page && Array.isArray(page.corners) && page.corners.length === 4) {
+      manualCrop.setDetectedCorners(page.corners, this.canvas);
+    } else {
+      manualCrop.resetCropArea();
+    }
   },
 
   confirmManualCrop() {
@@ -2119,6 +2303,7 @@ const app = {
   },
 
   resetFilters() {
+    this.state.dirty = true;
     this.state.filters = {
       brightness: 0, contrast: 0, saturation: 0, sharpness: 0,
       grayscale: false, sepia: false, invert: false, bw: false, threshold: 128, shadowRemove: false
@@ -2290,7 +2475,10 @@ const app = {
         name: p.name,
         pendingSrc: p.image,
         w: p.w,
-        h: p.h
+        h: p.h,
+        corners: Array.isArray(p.corners) && p.corners.length === 4 ? p.corners : null,
+        confidence: p.confidence || 0,
+        detected: !!(Array.isArray(p.corners) && p.corners.length === 4)
       }));
       this.state.currentPageIndex = 0;
       this.state.activeSessionId = session.id;
@@ -2322,6 +2510,18 @@ const app = {
     this.state.currentPageIndex = -1;
     this.state.activeSessionId = null;
     this.state.dirty = false;
+    // Reset gambar aktif: tanpa ini camera.stop() mengira masih ada gambar
+    // dan menampilkan editor kosong setelah sesi ditutup.
+    this.state.imageLoaded = false;
+    this.state.canvasWidth = 0;
+    this.state.canvasHeight = 0;
+    this.state.logicalWidth = 0;
+    this.state.logicalHeight = 0;
+    if (this.canvas) {
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+    }
+    this._sizeCache = null;
     this.updateUndoRedoUI();
     this.resetFiltersSilent();
     document.getElementById('historyView').classList.add('hidden');
@@ -2893,34 +3093,38 @@ const app = {
       confirmPdfBtn.disabled = true;
       modal.classList.add('hidden');
       modal.setAttribute('inert', '');
-      const qualitySlider = document.getElementById('exportQuality');
-      const quality = qualitySlider ? parseInt(qualitySlider.value) / 100 : 0.85;
+      const quality = this.getExportQuality();
       const base = this.getExportFilename();
       const targetBytes = this.getExportTargetBytes();
+      const maxDim = this.getExportMaxDim();
       this.toggleSheet('exportSheet', true);
       this.showDlProgress(true, 20, t('downloadProgress'));
       try {
         const pdfOpts = {
           searchable: this.state.searchablePdf !== false,
+          noMargin: this.isPdfNoMargin(),
+          maxDim,
           getOcrData: (index) => this.getPageOcrData(index)
         };
         const blob = targetBytes > 0
           ? (await pdfExport.toPdfBlobWithTargetSize(
               this._pdfPreviewPageCount,
-              (index, maxDim) => this.renderPageForPdf(index, maxDim),
+              (index, dim) => this.renderPageForPdf(index, dim),
               quality,
               targetBytes,
               pdfOpts
             )).blob
           : await pdfExport.toPdfBlobFromPages(
               this._pdfPreviewPageCount,
-              (index) => this.renderPageForPdf(index),
+              (index) => this.renderPageForPdf(index, maxDim),
               quality,
               pdfOpts
             );
+        this.setActualExportSize(blob.size);
+        this.showDlProgress(true, 60, `${t('downloadProgress')} (${pdfExport.formatBytes(blob.size)})`);
         const usedFolder = await this.saveFiles([{ name: `${base}.pdf`, blob }]);
         this.showDlProgress(true, 100, t('downloadDone'));
-        this.showToast(usedFolder ? t('downloadDone') : t('folderFallback'), 'success');
+        this.showToast(`${usedFolder ? t('downloadDone') : t('folderFallback')} · ${pdfExport.formatBytes(blob.size)}`, 'success');
         this.emit('session:create', {});
         setTimeout(() => {
           this.showDlProgress(false);
@@ -2951,7 +3155,7 @@ const app = {
     const requestId = (this._pdfPreviewRequestId || 0) + 1;
     this._pdfPreviewRequestId = requestId;
 
-    return this.renderPageForPdf(pageIndex, 960).then((currentCanvas) => {
+    return this.renderPageForPdf(pageIndex, 960).then(async (currentCanvas) => {
       if (requestId !== this._pdfPreviewRequestId || !currentCanvas) {
         if (currentCanvas) {
           currentCanvas.width = 0;
@@ -2962,9 +3166,6 @@ const app = {
       previewCanvas.width = currentCanvas.width;
       previewCanvas.height = currentCanvas.height;
       ctx.drawImage(currentCanvas, 0, 0);
-      const qualitySlider = document.getElementById('exportQuality');
-      const q = qualitySlider ? parseInt(qualitySlider.value) / 100 : 0.85;
-      const estimatedSize = Math.round(currentCanvas.width * currentCanvas.height * (0.05 + q * 0.16));
       currentCanvas.width = 0;
       currentCanvas.height = 0;
 
@@ -2973,10 +3174,22 @@ const app = {
       document.getElementById('pdfPrevPage').disabled = pageIndex === 0;
       document.getElementById('pdfNextPage').disabled = pageIndex === this._pdfPreviewPageCount - 1;
 
-      const sizeText = estimatedSize > 1024 * 1024
-        ? `~${(estimatedSize / (1024 * 1024)).toFixed(1)} MB`
-        : `~${Math.round(estimatedSize / 1024)} KB`;
-      document.getElementById('pdfPreviewSize').textContent = sizeText;
+      const sizeEl = document.getElementById('pdfPreviewSize');
+      if (sizeEl) sizeEl.textContent = t('sizeCalculating');
+      try {
+        // Ukuran nyata halaman ini pada kualitas & resolusi ekspor (bukan rumus perkiraan).
+        const sizes = await this.estimatePageExportSizes(pageIndex);
+        if (requestId !== this._pdfPreviewRequestId || !sizes) return;
+        const total = sizes.pdf * this._pdfPreviewPageCount;
+        const sizeText = this._pdfPreviewPageCount > 1
+          ? `${pdfExport.formatBytes(sizes.pdf)} / hal. · ~${pdfExport.formatBytes(total)} total`
+          : `~${pdfExport.formatBytes(sizes.pdf)}`;
+        document.getElementById('pdfPreviewSize').textContent = sizeText;
+      } catch (err) {
+        if (requestId !== this._pdfPreviewRequestId) return;
+        console.warn('PDF preview size estimate failed:', err);
+        document.getElementById('pdfPreviewSize').textContent = '-';
+      }
     });
   },
 

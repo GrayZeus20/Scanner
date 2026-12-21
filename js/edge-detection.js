@@ -529,6 +529,11 @@ const edgeDetection = {
 
     const dstData = outCtx.createImageData(outW, outH);
     const dst = dstData.data;
+    // Opaque white base: never leave transparent edge pixels (they turn into
+    // a black frame when the result is saved as JPEG).
+    for (let i = 0; i < dst.length; i += 4) {
+      dst[i] = 255; dst[i + 1] = 255; dst[i + 2] = 255; dst[i + 3] = 255;
+    }
 
     const tl = corners[0], tr = corners[1], br = corners[2], bl = corners[3];
 
@@ -538,9 +543,17 @@ const edgeDetection = {
         tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y,
         outW, outH
       );
-      dst.set(warped);
-      outCtx.putImageData(dstData, 0, 0);
-      return out;
+      if (warped && warped.length === dst.length) {
+        dst.set(warped);
+        // Fill any transparent hole with white instead of leaving a dark frame.
+        for (let i = 3; i < dst.length; i += 4) {
+          if (dst[i] === 0) {
+            dst[i - 3] = 255; dst[i - 2] = 255; dst[i - 1] = 255; dst[i] = 255;
+          }
+        }
+        outCtx.putImageData(dstData, 0, 0);
+        return out;
+      }
     }
 
     const sample = (sx, sy) => {
@@ -559,17 +572,19 @@ const edgeDetection = {
     };
 
     for (let dy = 0; dy < outH; dy++) {
-      const t = dy / outH;
+      // Pixel centers + clamped source coords: every output pixel is covered,
+      // so no extra border/frame appears on the warped result.
+      const t = (dy + 0.5) / outH;
       const lX = tl.x + (bl.x - tl.x) * t, lY = tl.y + (bl.y - tl.y) * t;
       const rX = tr.x + (br.x - tr.x) * t, rY = tr.y + (br.y - tr.y) * t;
       for (let dx = 0; dx < outW; dx++) {
-        const s = dx / outW;
-        const sx = lX + (rX - lX) * s, sy = lY + (rY - lY) * s;
-        if (sx >= 0 && sx < srcW - 1 && sy >= 0 && sy < srcH - 1) {
-          const [r, g, b] = sample(sx, sy);
-          const di = (dy * outW + dx) * 4;
-          dst[di] = r; dst[di+1] = g; dst[di+2] = b; dst[di+3] = 255;
-        }
+        const s = (dx + 0.5) / outW;
+        let sx = lX + (rX - lX) * s, sy = lY + (rY - lY) * s;
+        if (sx < 0) sx = 0; else if (sx > srcW - 1) sx = srcW - 1;
+        if (sy < 0) sy = 0; else if (sy > srcH - 1) sy = srcH - 1;
+        const [r, g, b] = sample(sx, sy);
+        const di = (dy * outW + dx) * 4;
+        dst[di] = r; dst[di+1] = g; dst[di+2] = b; dst[di+3] = 255;
       }
     }
 

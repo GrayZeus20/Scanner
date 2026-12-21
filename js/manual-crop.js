@@ -647,6 +647,23 @@ const manualCrop = {
     this.renderQuadrilateral();
   },
 
+  /** Return the current crop corners in source-canvas pixel coords [tl, tr, br, bl]. */
+  getCanvasCorners() {
+    if (!this.canvas || !this.wrapper) return null;
+    const c = this.state.corners;
+    const cr = this.canvas.getBoundingClientRect();
+    const wr = this.wrapper.getBoundingClientRect();
+    if (!cr.width || !cr.height) return null;
+    const scaleX = this.canvas.width / cr.width;
+    const scaleY = this.canvas.height / cr.height;
+    const canvasLeft = cr.left - wr.left;
+    const canvasTop = cr.top - wr.top;
+    return [c.tl, c.tr, c.br, c.bl].map((p) => ({
+      x: Math.max(0, Math.min(this.canvas.width, (p.x - canvasLeft) * scaleX)),
+      y: Math.max(0, Math.min(this.canvas.height, (p.y - canvasTop) * scaleY))
+    }));
+  },
+
   cropQuadrilateral() {
     const srcCanvas = this.canvas;
     const c = this.state.corners;

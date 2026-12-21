@@ -276,7 +276,8 @@ pub fn warp_perspective_rgba(
     let sh = src_h as usize;
     let ow = out_w as usize;
     let oh = out_h as usize;
-    let mut dst = vec![0u8; ow * oh * 4];
+    // Opaque white base so out-of-quad pixels never become a black frame in JPEG.
+    let mut dst = vec![255u8; ow * oh * 4];
     if sw < 2 || sh < 2 || ow == 0 || oh == 0 || src.len() < sw * sh * 4 {
         return dst;
     }
@@ -287,7 +288,8 @@ pub fn warp_perspective_rgba(
     let inv_ow = 1.0 / (ow as f32);
 
     for dy in 0..oh {
-        let t = (dy as f32) * inv_oh;
+        // Pixel centers + clamped source coords cover every output pixel.
+        let t = ((dy as f32) + 0.5) * inv_oh;
         let lx = tl_x + (bl_x - tl_x) * t;
         let ly = tl_y + (bl_y - tl_y) * t;
         let rx = tr_x + (br_x - tr_x) * t;
@@ -295,45 +297,42 @@ pub fn warp_perspective_rgba(
 
         let dst_row = dy * ow * 4;
         for dx in 0..ow {
-            let s = (dx as f32) * inv_ow;
-            let sx = lx + (rx - lx) * s;
-            let sy = ly + (ry - ly) * s;
+            let s = ((dx as f32) + 0.5) * inv_ow;
+            let sx = (lx + (rx - lx) * s).clamp(0.0, max_x);
+            let sy = (ly + (ry - ly) * s).clamp(0.0, max_y);
+            let x0 = sx as usize;
+            let y0 = sy as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let y1 = (y0 + 1).min(sh - 1);
+            let fx = sx - (x0 as f32);
+            let fy = sy - (y0 as f32);
+            let ifx = 1.0 - fx;
+            let ify = 1.0 - fy;
 
-            if sx >= 0.0 && sx < max_x && sy >= 0.0 && sy < max_y {
-                let x0 = sx as usize;
-                let y0 = sy as usize;
-                let x1 = (x0 + 1).min(sw - 1);
-                let y1 = (y0 + 1).min(sh - 1);
-                let fx = sx - (x0 as f32);
-                let fy = sy - (y0 as f32);
-                let ifx = 1.0 - fx;
-                let ify = 1.0 - fy;
+            let w00 = ifx * ify;
+            let w10 = fx * ify;
+            let w01 = ifx * fy;
+            let w11 = fx * fy;
 
-                let w00 = ifx * ify;
-                let w10 = fx * ify;
-                let w01 = ifx * fy;
-                let w11 = fx * fy;
+            let i00 = (y0 * sw + x0) * 4;
+            let i10 = (y0 * sw + x1) * 4;
+            let i01 = (y1 * sw + x0) * 4;
+            let i11 = (y1 * sw + x1) * 4;
 
-                let i00 = (y0 * sw + x0) * 4;
-                let i10 = (y0 * sw + x1) * 4;
-                let i01 = (y1 * sw + x0) * 4;
-                let i11 = (y1 * sw + x1) * 4;
-
-                let di = dst_row + dx * 4;
-                dst[di] = (src[i00] as f32 * w00
-                    + src[i10] as f32 * w10
-                    + src[i01] as f32 * w01
-                    + src[i11] as f32 * w11) as u8;
-                dst[di + 1] = (src[i00 + 1] as f32 * w00
-                    + src[i10 + 1] as f32 * w10
-                    + src[i01 + 1] as f32 * w01
-                    + src[i11 + 1] as f32 * w11) as u8;
-                dst[di + 2] = (src[i00 + 2] as f32 * w00
-                    + src[i10 + 2] as f32 * w10
-                    + src[i01 + 2] as f32 * w01
-                    + src[i11 + 2] as f32 * w11) as u8;
-                dst[di + 3] = 255;
-            }
+            let di = dst_row + dx * 4;
+            dst[di] = (src[i00] as f32 * w00
+                + src[i10] as f32 * w10
+                + src[i01] as f32 * w01
+                + src[i11] as f32 * w11) as u8;
+            dst[di + 1] = (src[i00 + 1] as f32 * w00
+                + src[i10 + 1] as f32 * w10
+                + src[i01 + 1] as f32 * w01
+                + src[i11 + 1] as f32 * w11) as u8;
+            dst[di + 2] = (src[i00 + 2] as f32 * w00
+                + src[i10 + 2] as f32 * w10
+                + src[i01 + 2] as f32 * w01
+                + src[i11 + 2] as f32 * w11) as u8;
+            dst[di + 3] = 255;
         }
     }
     dst

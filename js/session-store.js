@@ -107,7 +107,11 @@ const sessionStore = {
       name: p.name || `page_${i + 1}.jpg`,
       image: p.originalImage?.src || p.image || p.pendingSrc || '',
       w: p.w || p.originalImage?.naturalWidth || 0,
-      h: p.h || p.originalImage?.naturalHeight || 0
+      h: p.h || p.originalImage?.naturalHeight || 0,
+      corners: Array.isArray(p.corners) && p.corners.length === 4
+        ? p.corners.map((c) => ({ x: Math.round(c.x * 100) / 100, y: Math.round(c.y * 100) / 100 }))
+        : null,
+      confidence: p.confidence || 0
     }));
     if (sessionPages.length > maxPages) {
       return { ok: false, reason: 'full', saved: null };

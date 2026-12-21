@@ -99,6 +99,8 @@ const inpaint = {
   },
 
   onStart(e) {
+    // touchstart bisa memicu scroll halaman sebelum touchmove di-preventDefault
+    if (e.touches) e.preventDefault();
     this.isDrawing = true;
     const { x, y, scale } = this.getCanvasCoords(e);
     this.lastX = x;

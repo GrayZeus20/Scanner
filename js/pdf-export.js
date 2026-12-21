@@ -67,7 +67,7 @@ const pdfExport = {
    * Guarantees PDF export NEVER gets stuck even when 100% offline without jsPDF CDN.
    * Each entry: { jpegBytes: Uint8Array, width: number, height: number }
    */
-  _buildMinimalPdfBlob(pages) {
+  _buildMinimalPdfBlob(pages, opts = {}) {
     const enc = new TextEncoder();
     const chunks = [];
     let offset = 0;
@@ -99,7 +99,7 @@ const pdfExport = {
 
     const a4W = 595.28;
     const a4H = 841.89;
-    const margin = 28.35; // 10mm
+    const margin = opts.noMargin ? 0 : 28.35; // 10mm unless noMargin
 
     pages.forEach((p, i) => {
       const imgId = 3 + i * 3;
@@ -258,6 +258,7 @@ const pdfExport = {
       qualityOverride,
       {
         searchable: opts.searchable !== false,
+        noMargin: opts.noMargin === true,
         getOcrData: (idx) => ocrPages[idx] || null
       }
     );
@@ -270,6 +271,7 @@ const pdfExport = {
 
     const quality = qualityOverride ?? 0.85;
     const searchable = opts.searchable !== false;
+    const noMargin = opts.noMargin === true;
     const getOcrData = typeof opts.getOcrData === 'function' ? opts.getOcrData : null;
 
     let jsPDF = null;
@@ -298,7 +300,7 @@ const pdfExport = {
           canvas.height = 0;
         }
       }
-      return this._buildMinimalPdfBlob(entries);
+      return this._buildMinimalPdfBlob(entries, { noMargin });
     }
 
     const pdf = new jsPDF('p', 'mm', 'a4');
@@ -315,13 +317,14 @@ const pdfExport = {
         const imgData = this._prepareCanvas(canvas, quality);
         const canvasRatio = canvas.width / canvas.height;
         const pdfRatio = pdfWidth / pdfHeight;
+        const pageMargin = noMargin ? 0 : 10; // 10mm per side when margin is on
         let imgW, imgH;
 
         if (canvasRatio > pdfRatio) {
-          imgW = pdfWidth - 20;
+          imgW = pdfWidth - pageMargin * 2;
           imgH = imgW / canvasRatio;
         } else {
-          imgH = pdfHeight - 20;
+          imgH = pdfHeight - pageMargin * 2;
           imgW = imgH * canvasRatio;
         }
 
@@ -351,59 +354,135 @@ const pdfExport = {
    */
   async toPdfBlobWithTargetSize(pageCount, renderPageWithMaxDim, initialQuality, targetBytes, opts = {}) {
     const startQ = initialQuality ?? 0.85;
-    let bestBlob = await this.toPdfBlobFromPages(
+    const baseMaxDim = opts.maxDim || config?.IMAGE_MAX_SIZE || 3000;
+
+    const initial = await this.toPdfBlobFromPages(
       pageCount,
-      (idx) => renderPageWithMaxDim(idx, config?.IMAGE_MAX_SIZE || 3000),
+      (idx) => renderPageWithMaxDim(idx, baseMaxDim),
       startQ,
       opts
     );
-    if (!targetBytes || targetBytes <= 0 || bestBlob.size <= targetBytes) {
-      return { blob: bestBlob, quality: startQ, matchedTarget: true };
+    if (!targetBytes || targetBytes <= 0 || initial.size <= targetBytes) {
+      return { blob: initial, quality: startQ, maxDim: baseMaxDim, matchedTarget: true };
     }
 
     // Binary search quality between 0.12 and startQ
     let lo = 0.12;
     let hi = startQ;
-    let fitBlob = null;
-    let fitQ = lo;
+    let fit = null;
+    let smallest = { blob: initial, quality: startQ, maxDim: baseMaxDim };
 
-    for (let step = 0; step < 4; step++) {
+    for (let step = 0; step < 6; step++) {
       const mid = Math.round(((lo + hi) / 2) * 100) / 100;
+      if (mid <= lo || mid >= hi) break;
       const candidate = await this.toPdfBlobFromPages(
         pageCount,
-        (idx) => renderPageWithMaxDim(idx, config?.IMAGE_MAX_SIZE || 3000),
+        (idx) => renderPageWithMaxDim(idx, baseMaxDim),
         mid,
         opts
       );
       if (candidate.size <= targetBytes) {
-        fitBlob = candidate;
-        fitQ = mid;
+        fit = { blob: candidate, quality: mid, maxDim: baseMaxDim };
         lo = mid;
       } else {
-        bestBlob = candidate;
         hi = mid;
+        if (candidate.size < smallest.blob.size) {
+          smallest = { blob: candidate, quality: mid, maxDim: baseMaxDim };
+        }
       }
     }
 
-    if (fitBlob) {
-      return { blob: fitBlob, quality: fitQ, matchedTarget: true };
+    if (fit) {
+      return { blob: fit.blob, quality: fit.quality, maxDim: fit.maxDim, matchedTarget: true };
     }
 
     // If even lowest quality at full resolution exceeds target, downscale max dimension
-    for (const dim of [1400, 1000, 720]) {
+    const dims = [1400, 1000, 720].filter((d) => d < baseMaxDim);
+    for (const dim of dims) {
       const candidate = await this.toPdfBlobFromPages(
         pageCount,
         (idx) => renderPageWithMaxDim(idx, dim),
         0.55,
         opts
       );
-      bestBlob = candidate;
       if (candidate.size <= targetBytes) {
-        return { blob: candidate, quality: 0.55, matchedTarget: true };
+        return { blob: candidate, quality: 0.55, maxDim: dim, matchedTarget: true };
+      }
+      if (candidate.size < smallest.blob.size) {
+        smallest = { blob: candidate, quality: 0.55, maxDim: dim };
       }
     }
 
-    return { blob: bestBlob, quality: 0.12, matchedTarget: bestBlob.size <= targetBytes };
+    return { ...smallest, matchedTarget: false };
+  },
+
+  /**
+   * Build a JPG blob under a target byte budget using quality search + optional downscale.
+   * PNG is lossless: returned as-is with matchedTarget based on the real size.
+   */
+  toImageBlobWithTargetSize(canvas, format, qualityOverride, targetBytes) {
+    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+      throw new Error('Canvas tidak valid untuk ekspor.');
+    }
+    const startQ = qualityOverride ?? 0.85;
+    if (format === 'png') {
+      const blob = this.toImageBlob(canvas, 'png', 1);
+      return { blob, quality: 1, matchedTarget: !targetBytes || targetBytes <= 0 || blob.size <= targetBytes };
+    }
+    const initial = this.toImageBlob(canvas, 'jpg', startQ);
+    if (!targetBytes || targetBytes <= 0 || initial.size <= targetBytes) {
+      return { blob: initial, quality: startQ, matchedTarget: true };
+    }
+
+    let lo = 0.12;
+    let hi = startQ;
+    let fit = null;
+    let smallest = { blob: initial, quality: startQ };
+    for (let step = 0; step < 6; step++) {
+      const mid = Math.round(((lo + hi) / 2) * 100) / 100;
+      if (mid <= lo || mid >= hi) break;
+      const candidate = this.toImageBlob(canvas, 'jpg', mid);
+      if (candidate.size <= targetBytes) {
+        fit = { blob: candidate, quality: mid };
+        lo = mid;
+      } else {
+        hi = mid;
+        if (candidate.size < smallest.blob.size) smallest = { blob: candidate, quality: mid };
+      }
+    }
+    if (fit) return { blob: fit.blob, quality: fit.quality, matchedTarget: true };
+
+    const baseDim = Math.max(canvas.width, canvas.height);
+    for (const dim of [1600, 1200, 900, 720]) {
+      if (dim >= baseDim) continue;
+      const scale = dim / baseDim;
+      const tmp = document.createElement('canvas');
+      tmp.width = Math.max(1, Math.round(canvas.width * scale));
+      tmp.height = Math.max(1, Math.round(canvas.height * scale));
+      const tctx = tmp.getContext('2d');
+      tctx.fillStyle = '#FFFFFF';
+      tctx.fillRect(0, 0, tmp.width, tmp.height);
+      tctx.drawImage(canvas, 0, 0, tmp.width, tmp.height);
+      try {
+        const blob = this.toImageBlob(tmp, 'jpg', 0.55);
+        if (blob.size <= targetBytes) return { blob, quality: 0.55, matchedTarget: true };
+        if (blob.size < smallest.blob.size) smallest = { blob, quality: 0.55 };
+      } finally {
+        tmp.width = 0;
+        tmp.height = 0;
+      }
+    }
+    return { ...smallest, matchedTarget: false };
+  },
+
+  formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) {
+      const kb = bytes / 1024;
+      return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   },
 
   /** Build image as Blob (no auto-download). */

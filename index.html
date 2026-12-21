@@ -22,8 +22,8 @@
   <meta property="og:description" content="Web document scanner dengan deteksi sudut otomatis, filter, OCR lokal, dan ekspor PDF 100% offline di perangkat.">
   <meta property="og:image" content="icons/icon-512.png">
   <meta property="og:type" content="website">
-  <link rel="stylesheet" href="css/style.css?v=23">
-  <link rel="stylesheet" href="css/dark-mode.css?v=23">
+  <link rel="stylesheet" href="css/style.css?v=27">
+  <link rel="stylesheet" href="css/dark-mode.css?v=27">
   <link rel="manifest" href="manifest.json">
   <script src="https://unpkg.com/lucide@0.460.0" async data-optional-icons></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" async></script>
@@ -61,6 +61,9 @@
               <button type="button" data-lang="en" role="option">Eng English</button>
             </div>
           </div>
+          <button id="pdfToolsBtn" class="icon-btn" title="Alat PDF" aria-label="Alat PDF" data-i18n-aria="pdfTools">
+            <i data-lucide="files" aria-hidden="true"></i>
+          </button>
           <button id="darkToggle" class="icon-btn" title="Toggle Dark Mode" aria-label="Toggle Dark Mode">
             <i data-lucide="moon"></i>
           </button>
@@ -211,6 +214,7 @@
             <button id="zoomOutBtn" class="zoom-btn" title="Zoom Out" aria-label="Zoom Out">
               <i data-lucide="minus"></i>
             </button>
+            <span id="zoomLevel" class="zoom-level" aria-live="polite">100%</span>
           </div>
         </div>
       </div>
@@ -491,6 +495,55 @@
       </div>
     </div>
 
+    <!-- PDF Tools Sheet (iLovePDF-style local toolkit) -->
+    <div id="pdfToolsSheet" class="sheet-panel hidden" role="dialog" aria-modal="true" aria-label="Alat PDF" data-i18n-dialog="pdfTools" inert>
+      <div class="sheet-header">
+        <h3 data-i18n="pdfTools">Alat PDF</h3>
+        <button id="closePdfToolsSheet" class="icon-btn" aria-label="Tutup" title="Tutup" data-i18n-aria="close">
+          <i data-lucide="x" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div id="pdfToolsHome">
+          <p class="pdf-tools-note" data-i18n="pdfToolsPrivacy">100% diproses di perangkat — file tidak pernah diunggah ke server.</p>
+          <div id="pdfToolsGrid" class="pdf-tools-grid"></div>
+        </div>
+        <div id="pdfToolWork" class="hidden">
+          <div class="pdf-tool-work-head">
+            <button id="pdfToolBack" type="button" class="btn btn-secondary btn-sm">
+              <i data-lucide="arrow-left" aria-hidden="true"></i>
+              <span data-i18n="pdfToolBack">Kembali</span>
+            </button>
+          </div>
+          <h4 id="pdfToolTitle" class="pdf-tool-title"></h4>
+          <p id="pdfToolDesc" class="pdf-tool-desc"></p>
+          <div id="pdfToolOptions" class="pdf-tool-options"></div>
+          <label id="pdfToolDrop" class="pdf-tool-drop" for="pdfToolFile">
+            <i data-lucide="upload-cloud" aria-hidden="true"></i>
+            <span id="pdfToolDropText">Pilih file</span>
+            <input type="file" id="pdfToolFile" hidden>
+          </label>
+          <div id="pdfToolFileList" class="pdf-file-list"></div>
+          <div class="pdf-tool-run-row">
+            <button id="pdfToolClear" type="button" class="btn btn-secondary btn-sm">
+              <i data-lucide="trash-2" aria-hidden="true"></i>
+              <span data-i18n="pdfToolClear">Hapus file</span>
+            </button>
+            <button id="pdfToolRun" type="button" class="btn btn-primary" disabled>
+              <i data-lucide="play" aria-hidden="true"></i>
+              <span data-i18n="pdfToolRun">Jalankan</span>
+            </button>
+          </div>
+          <div id="pdfToolProgress" class="ocr-progress hidden">
+            <div class="ocr-progress-bar"><div id="pdfToolProgressFill" class="ocr-progress-fill"></div></div>
+            <span id="pdfToolProgressText" class="ocr-progress-text">0%</span>
+          </div>
+          <div id="pdfToolStatus" class="pdf-tool-status" role="alert" aria-live="polite"></div>
+          <div id="pdfToolResult" class="pdf-tool-result hidden"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- PDF Preview Modal -->
     <div id="pdfPreviewModal" class="pdf-preview-modal hidden" role="dialog" aria-modal="true" aria-label="PDF Preview" inert>
       <div class="pdf-preview-backdrop" id="pdfPreviewBackdrop"></div>
@@ -595,7 +648,7 @@
           <input type="text" id="exportFilename" class="wm-input" placeholder="Otomatis (nama sesi + tanggal)" maxlength="64">
         </div>
         <div class="wm-field-row">
-          <label for="exportTargetSize" data-i18n="targetFileSize">Target Ukuran PDF</label>
+          <label for="exportTargetSize" data-i18n="targetFileSize">Target Ukuran File</label>
           <select id="exportTargetSize" class="lang-select">
             <option value="0" data-i18n="targetSizeNone">Bebas (Sesuai Kualitas)</option>
             <option value="512000">Maks 500 KB</option>
@@ -603,15 +656,44 @@
             <option value="2097152">Maks 2 MB</option>
           </select>
         </div>
+        <div class="wm-field-row">
+          <label for="exportResolution" data-i18n="exportResolution">Resolusi Ekspor</label>
+          <select id="exportResolution" class="lang-select">
+            <option value="0" data-i18n="resOriginal">Asli (maks 3000 px)</option>
+            <option value="2400">2400 px</option>
+            <option value="1600">1600 px</option>
+            <option value="1200">1200 px</option>
+          </select>
+        </div>
         <div class="filter-group">
           <label for="exportQuality" data-i18n="compressionQuality">Kualitas Kompresi</label>
           <input type="range" id="exportQuality" min="10" max="100" value="85" class="filter-slider">
           <span id="exportQualityVal" class="filter-val">85%</span>
         </div>
+        <div id="compressInfo" class="compress-info" aria-live="polite">
+          <div class="compress-stats">
+            <div class="compress-stat"><span data-i18n="sizeSource">Sumber</span><strong id="compressOriginalSize">-</strong></div>
+            <div class="compress-stat"><span>JPG</span><strong id="compressJpgSize">-</strong></div>
+            <div class="compress-stat"><span>PNG</span><strong id="compressPngSize">-</strong></div>
+            <div class="compress-stat"><span>PDF</span><strong id="compressPdfSize">-</strong></div>
+          </div>
+          <div class="compress-meta">
+            <span id="compressSavedPct" class="compress-saved"></span>
+            <span id="compressActualSize" class="compress-actual"></span>
+          </div>
+          <div id="compressNote" class="compress-note"></div>
+        </div>
         <div class="filter-group toggle-group" id="searchablePdfGroup">
           <label for="searchablePdfToggle" data-i18n="searchablePdf">Searchable PDF (Teks OCR)</label>
           <label class="toggle">
             <input type="checkbox" id="searchablePdfToggle" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="filter-group toggle-group" id="pdfNoMarginGroup">
+          <label for="pdfNoMarginToggle" data-i18n="pdfNoMargin">PDF Tanpa Margin (Penuh Halaman)</label>
+          <label class="toggle">
+            <input type="checkbox" id="pdfNoMarginToggle">
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -800,6 +882,7 @@
   <script src="js/inpaint.js"></script>
   <script src="js/signature-overlay.js"></script>
   <script src="js/canvas-viewport.js"></script>
+  <script src="js/pdf-tools.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

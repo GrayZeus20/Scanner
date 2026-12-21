@@ -196,6 +196,7 @@ const deepscan = {
           }
           // Stop if we hit endstream keyword
           if (
+            j + 5 < len &&
             bytes[j] === 0x65 && bytes[j + 1] === 0x6E && bytes[j + 2] === 0x64 &&
             bytes[j + 3] === 0x73 && bytes[j + 4] === 0x74 && bytes[j + 5] === 0x72
           ) {
@@ -235,16 +236,24 @@ const deepscan = {
     const bytes = new Uint8Array(buffer);
     const jpegBlobs = this._extractPdfEmbeddedJpegs(bytes);
     if (jpegBlobs.length > 0) {
-      const limit = Math.min(jpegBlobs.length, maxPages);
-      for (let idx = 0; idx < limit; idx++) {
-        const dataUrl = await this.toDataURL(jpegBlobs[idx]);
-        const det = await this.scanDataURL(dataUrl);
-        results.push({
-          ...det,
-          name: `${baseName}_p${idx + 1}.jpg`
-        });
+      try {
+        const limit = Math.min(jpegBlobs.length, maxPages);
+        for (let idx = 0; idx < limit; idx++) {
+          const dataUrl = await this.toDataURL(jpegBlobs[idx]);
+          const det = await this.scanDataURL(dataUrl);
+          results.push({
+            ...det,
+            name: `${baseName}_p${idx + 1}.jpg`
+          });
+        }
+        if (results.length > 0) return results;
+      } catch (err) {
+        // This PDF might be encrypted or contain a non-JPEG byte pattern that
+        // only looks like an embedded JPEG. Discard partial results and let
+        // PDF.js render the pages instead of failing the whole import.
+        console.warn('Embedded JPEG extraction unusable; falling back to PDF.js:', err);
+        results.length = 0;
       }
-      return results;
     }
 
     // 2. Try full PDF.js rendering for vector/text PDFs
@@ -317,6 +326,7 @@ const deepscan = {
     const pushDetectedCanvas = (det, pageName) => {
       const canvas = det.canvas;
       try {
+        let autoCropped = false;
         if (autoCrop && det.corners && det.confidence >= 0.3) {
           const warped = (typeof edgeDetection !== 'undefined' && typeof edgeDetection.warpQuad === 'function')
             ? edgeDetection.warpQuad(canvas, det.corners, { minSize: 30 })
@@ -327,6 +337,7 @@ const deepscan = {
                 canvas.width = warped.width;
                 canvas.height = warped.height;
                 canvas.getContext('2d').drawImage(warped, 0, 0);
+                autoCropped = true;
               }
             } finally {
               warped.width = 0;
@@ -344,7 +355,8 @@ const deepscan = {
           h: pageH,
           detected: det.confidence >= 0.3,
           confidence: det.confidence || 0,
-          corners: det.corners || null,
+          // Setelah auto-crop, sudut lama menunjuk ke gambar yang sudah dipotong → buang.
+          corners: autoCropped ? null : (det.corners || null),
           category: det.category,
           quality: det.quality || null
         });

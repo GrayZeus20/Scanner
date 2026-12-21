@@ -1,13 +1,13 @@
-const CACHE_NAME = 'webscanner-v23';
+const CACHE_NAME = 'webscanner-v27';
 const SHARE_CACHE = 'webscanner-share-target';
 
 const LOCAL_ASSETS = [
   './',
   'index.html',
-  // Kunci cache HARUS sama dengan URL request di index.html (?v=23),
+  // Kunci cache HARUS sama dengan URL request di index.html (?v=27),
   // kalau tidak, cold start offline tidak match → halaman tanpa style
-  'css/style.css?v=23',
-  'css/dark-mode.css?v=23',
+  'css/style.css?v=27',
+  'css/dark-mode.css?v=27',
   'js/config.js',
   'js/i18n.js',
   'js/wasm-cv.js',
@@ -26,8 +26,11 @@ const LOCAL_ASSETS = [
   'js/ai.js',
   'js/signature-overlay.js',
   'js/canvas-viewport.js',
+  'js/pdf-tools.js',
   'js/app.js',
   'js/filter-worker.js',
+  'wasm/webscanner_cv.js',
+  'wasm/webscanner_cv_bg.wasm',
   'manifest.json',
   'icons/icon.svg',
   'icons/icon-192.png',
@@ -37,6 +40,9 @@ const LOCAL_ASSETS = [
 // CDN kritis yang di-precache best-effort agar export PDF & ikon tetap jalan saat offline
 const CRITICAL_CDN_ASSETS = [
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
   'https://unpkg.com/lucide@0.460.0'
 ];
 

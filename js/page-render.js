@@ -60,9 +60,18 @@ const pageRender = {
 
   /**
    * Apply sharpness via Web Worker (non-blocking for live preview) with fallback to sync WASM/JS.
+   * Serialized with a queue: the worker is shared, so overlapping calls would otherwise
+   * overwrite each other's onmessage handler and leave earlier promises pending forever.
    */
   applySharpnessAsync(ctx, width, height, amount) {
     if (!amount || amount <= 0) return Promise.resolve();
+    const run = () => this._applySharpnessAsync(ctx, width, height, amount);
+    const queued = (this._sharpnessQueue || Promise.resolve()).then(run, run);
+    this._sharpnessQueue = queued.catch(() => {});
+    return queued;
+  },
+
+  async _applySharpnessAsync(ctx, width, height, amount) {
     const imageData = ctx.getImageData(0, 0, width, height);
 
     if (typeof Worker !== 'undefined') {
@@ -72,18 +81,37 @@ const pageRender = {
             this._worker = new Worker('js/filter-worker.js');
           }
           const worker = this._worker;
+          let settled = false;
           const finish = (resultData) => {
+            if (settled) return;
+            settled = true;
+            worker.onmessage = null;
+            worker.onerror = null;
             if (resultData) ctx.putImageData(resultData, 0, 0);
             resolve();
           };
-          worker.onmessage = (e) => finish(e.data.imageData);
+          worker.onmessage = (e) => {
+            const msg = e.data || {};
+            if (msg.output) {
+              const pixels = msg.output instanceof Uint8ClampedArray
+                ? msg.output
+                : new Uint8ClampedArray(msg.output);
+              finish(new ImageData(pixels, width, height));
+              return;
+            }
+            if (msg.imageData) {
+              finish(msg.imageData);
+              return;
+            }
+            // Progress-only message: keep waiting for the final output.
+          };
           worker.onerror = () => {
             try {
               ctx.putImageData(this.sharpenImageData(imageData, amount), 0, 0);
             } catch (_) {}
-            resolve();
+            finish(null);
           };
-          worker.postMessage({ imageData, amount });
+          worker.postMessage({ data: imageData.data, width, height, amount });
         } catch (_) {
           try {
             ctx.putImageData(this.sharpenImageData(imageData, amount), 0, 0);
@@ -177,7 +205,7 @@ const pageRender = {
     await this.renderToCanvas(canvas, img, filters, {
       width: canvas.width,
       height: canvas.height,
-      useWorker: false
+      useWorker: true
     });
     return canvas;
   }

@@ -19,7 +19,15 @@ async function ensureWasm() {
 }
 
 self.onmessage = async function (e) {
-  const { data, width, height, amount } = e.data;
+  const src = e.data || {};
+  // Support both payload styles: { data, width, height } and { imageData }.
+  const imageData = src.imageData || null;
+  const data = src.data || imageData?.data;
+  const width = src.width || imageData?.width || 0;
+  const height = src.height || imageData?.height || 0;
+  const amount = src.amount || 0;
+
+  if (!data || !width || !height) return;
 
   // Fast path: Rust + WebAssembly kernel
   const api = await ensureWasm();
@@ -31,29 +39,27 @@ self.onmessage = async function (e) {
     return;
   }
 
-  // Fallback: pure JS 3x3 sharpen kernel
-  const factor = amount / 50;
-  const kernel = [0, -factor, 0, -factor, 1 + 4 * factor, -factor, 0, -factor, 0];
-  const output = new Uint8ClampedArray(data);
-  const totalPixels = height - 2;
+  // Fallback: pure JS 3x3 sharpen kernel (edge-clamped, same as page-render.js)
+  const k = amount / 50;
+  const center = 1 + 4 * k;
+  const neighbor = -k;
+  const output = new Uint8ClampedArray(data.length);
 
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       const idx = (y * width + x) * 4;
       for (let c = 0; c < 3; c++) {
-        let sum = 0;
-        let ki = 0;
-        for (let ky = -1; ky <= 1; ky++) {
-          for (let kx = -1; kx <= 1; kx++) {
-            const pidx = ((y + ky) * width + (x + kx)) * 4 + c;
-            sum += data[pidx] * kernel[ki++];
-          }
-        }
-        output[idx + c] = Math.min(255, Math.max(0, sum));
+        const up = y > 0 ? data[idx - width * 4 + c] : data[idx + c];
+        const down = y < height - 1 ? data[idx + width * 4 + c] : data[idx + c];
+        const left = x > 0 ? data[idx - 4 + c] : data[idx + c];
+        const right = x < width - 1 ? data[idx + 4 + c] : data[idx + c];
+        const val = center * data[idx + c] + neighbor * (up + down + left + right);
+        output[idx + c] = val < 0 ? 0 : (val > 255 ? 255 : val);
       }
+      output[idx + 3] = data[idx + 3];
     }
     if (y % 20 === 0) {
-      self.postMessage({ progress: (y / totalPixels) * 100 });
+      self.postMessage({ progress: (y / Math.max(1, height)) * 100 });
     }
   }
   self.postMessage({ output, progress: 100, engine: 'js' }, [output.buffer]);

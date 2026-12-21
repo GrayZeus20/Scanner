@@ -572,6 +572,16 @@ html, body {
   height: 15px;
 }
 
+.zoom-level {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--color-text-secondary);
+  text-align: center;
+  padding: 2px 0;
+  user-select: none;
+}
+
 /* ─── Camera View ─────────────────────────────────────────────── */
 #cameraView {
   position: fixed;
@@ -2553,6 +2563,55 @@ html, body {
 .dl-card strong { font-size: 13px; }
 .dl-card small { font-size: 11px; line-height: 1.35; }
 
+/* ─── Compression Size Preview ───────────────────────────────── */
+.compress-info {
+  margin: 4px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-muted);
+}
+.compress-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  text-align: center;
+}
+.compress-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.compress-stat span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+.compress-stat strong {
+  font-size: 12px;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.compress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+.compress-saved { color: var(--color-success, #16a34a); font-weight: 700; }
+.compress-actual { color: var(--color-accent); font-weight: 700; }
+.compress-note {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
 .dl-progress { margin-top: 14px; }
 .dl-progress-bar {
   height: 6px;
@@ -2854,4 +2913,283 @@ html, body {
     width: 32px;
     height: 32px;
   }
+}
+
+/* ─── PDF Tools Sheet (iLovePDF-style local toolkit) ─────────── */
+.pdf-tools-note {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+.pdf-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.pdf-tool-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  text-align: left;
+  color: var(--color-foreground);
+  font-family: inherit;
+  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+}
+
+.pdf-tool-card:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+}
+
+.pdf-tool-card:active {
+  transform: scale(0.98);
+}
+
+.pdf-tool-card i,
+.pdf-tool-card svg {
+  width: 20px;
+  height: 20px;
+  color: var(--color-accent);
+}
+
+.pdf-tool-card strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pdf-tool-card small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+}
+
+.pdf-tool-work-head {
+  margin-bottom: 10px;
+}
+
+.pdf-tool-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-foreground);
+  margin-bottom: 4px;
+}
+
+.pdf-tool-desc {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+  margin-bottom: 12px;
+}
+
+.pdf-tool-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.pdf-opt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pdf-opt-row > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.pdf-range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pdf-range-wrap .filter-slider {
+  flex: 1;
+}
+
+.pdf-tool-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 18px 12px;
+  border: 1.5px dashed var(--color-border-hover);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.pdf-tool-drop:hover,
+.pdf-tool-drop.drag {
+  border-color: var(--color-accent);
+  background: var(--color-accent-light);
+  color: var(--color-accent);
+}
+
+.pdf-tool-drop svg {
+  width: 20px;
+  height: 20px;
+}
+
+.pdf-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.pdf-file-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--color-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.pdf-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-foreground);
+}
+
+.pdf-file-size {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.pdf-file-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.pdf-file-remove:hover {
+  background: var(--color-border);
+  color: var(--color-destructive);
+}
+
+.pdf-file-remove svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pdf-tool-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pdf-tool-status {
+  margin-top: 10px;
+  font-size: 12px;
+  min-height: 0;
+  color: var(--color-text-secondary);
+}
+
+.pdf-tool-status.error {
+  color: var(--color-destructive);
+}
+
+.pdf-tool-result {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-tool-info {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-success);
+}
+
+.pdf-tool-text {
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pdf-result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.pdf-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.pdf-result-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.pdf-result-name {
+  font-size: 12px;
+  color: var(--color-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-result-size {
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
